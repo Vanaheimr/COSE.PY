@@ -149,7 +149,20 @@ received = CoseSign.parse_bytes(msg.to_bytes())
 authorized = [k1.public_key(), k2.public_key(), k3.public_key()]
 assert received.verify_threshold(authorized, 2).verified
 assert not received.verify_all(authorized).verified
+
+rows = received.verify_signatures(authorized)
+assert [[cell.verified for cell in row.results] for row in rows] == [
+    [True, False, False],
+    [False, True, False],
+]
 ```
+
+`verify_signatures` returns immutable rows in wire order. Each row has a
+`signature_index` and one result per supplied key, including duplicates.
+Each result contains `key_index`, `verified` and `reason`, with no key material.
+Indices start at zero. Pass `external_aad_for_signature=lambda sig, i: aad[i]`
+to override the common AAD. Exceeding `max_verification_pairs` raises
+`CoseError` before the callback runs. Use `verify_threshold` to count distinct signers.
 
 ### 5. Symmetric Authentication (`COSE_Mac0`, Tag 17)
 

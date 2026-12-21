@@ -62,7 +62,7 @@ from .recipient import (
     key_wrap_algorithm_for,
 )
 from .rsa import RSA_MINIMUM_MODULUS_BITS, RsaOtherPrime, RsaPrivateKey, RsaPublicKey, RsaScheme
-from .sign import COSE_SIGN_TAG, CoseSign
+from .sign import COSE_SIGN_TAG, CoseSign, KeyVerification, SignatureVerification
 from .sign1 import (
     COSE_SIGN1_TAG,
     COUNTERSIGNATURE_CONTEXT,
@@ -161,6 +161,8 @@ __all__ = [
     "RsaScheme",
     "Sign1Options",
     "UtcTimestamp",
+    "KeyVerification",
+    "SignatureVerification",
     "Verification",
     "VerifyOptions",
     "X509Certificate",

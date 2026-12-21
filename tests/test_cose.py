@@ -25,6 +25,8 @@ from vanaheimr_cose import (
     CoseSign,
     CoseSign1,
     CoseSignature,
+    KeyVerification,
+    SignatureVerification,
     DecryptOptions,
     DigestAlgorithm,
     EcdhRecipientOptions,
@@ -154,6 +156,52 @@ class GoldenVectorTests(unittest.TestCase):
         self.assertFalse(two.verify_threshold([pub11] * 2049, 1).verified)
         self.assertFalse(two.verify_threshold([pub11], 2).verified)
         self.assertEqual(two.to_bytes(), two_signers)
+
+    def test_verify_signatures_preserves_indices_aliases_and_reasons(self) -> None:
+        first, second = key_11(), key_bilbo()
+        signed = CoseSign.sign(CONTENT, first).add_signature(second)
+        keys = [second.public_key(), first.public_key(), second.public_key()]
+        rows = signed.verify_signatures(keys, VerifyOptions(max_verification_pairs=6))
+        self.assertEqual([row.signature_index for row in rows], [0, 1])
+        self.assertEqual([[r.verified for r in row.results] for row in rows],
+                         [[False, True, False], [True, False, True]])
+        for i, row in enumerate(rows):
+            self.assertIsInstance(row, SignatureVerification)
+            for j, cell in enumerate(row.results):
+                outcome = signed.verify(signed.signatures[i], keys[j])
+                self.assertEqual(cell, KeyVerification(j, outcome.verified, outcome.reason))
+                self.assertEqual(bool(cell.reason), not cell.verified)
+        self.assertEqual(signed.verify_signatures([], VerifyOptions(max_verification_pairs=0)),
+                         (SignatureVerification(0, ()), SignatureVerification(1, ())))
+
+    def test_verify_signatures_aad_payload_and_budget(self) -> None:
+        first, second = key_11(), key_bilbo()
+        signed = CoseSign.sign(CONTENT, first, Sign1Options(detach_payload=True, external_aad=b"one"))
+        signed = signed.add_signature(second, Sign1Options(external_aad=b"two"), CONTENT)
+        keys = [first.public_key(), second.public_key()]
+        calls = []
+
+        def aad(signature: CoseSignature, index: int) -> bytes:
+            self.assertIs(signature, signed.signatures[index])
+            calls.append(index)
+            return (b"one", b"two")[index]
+
+        for limit in (3, 0, -1):
+            with self.assertRaisesRegex(CoseError, "max_verification_pairs"):
+                signed.verify_signatures(keys, VerifyOptions(max_verification_pairs=limit),
+                                         external_aad_for_signature=aad)
+        self.assertEqual(calls, [])
+        missing = signed.verify_signatures(keys)
+        for row in missing:
+            for cell in row.results:
+                self.assertFalse(cell.verified)
+                self.assertIn("detached", cell.reason or "")
+        options = VerifyOptions(detached_payload=CONTENT, external_aad=b"one")
+        self.assertFalse(signed.verify_signatures(keys, options)[1].results[1].verified)
+        rows = signed.verify_signatures(keys, options, external_aad_for_signature=aad)
+        self.assertEqual(calls, [0, 1])
+        self.assertEqual([[r.verified for r in row.results] for row in rows],
+                         [[True, False], [False, True]])
 
     def test_rfc6979_p256_deterministic_vectors(self) -> None:
         priv = bytes.fromhex("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721")

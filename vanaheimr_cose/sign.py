@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -43,6 +43,23 @@ from .signature import CoseSignature
 
 COSE_SIGN_TAG = 98
 SIGNATURE_CONTEXT = "Signature"
+
+
+@dataclass(frozen=True)
+class KeyVerification:
+    """One result in caller key order, without the key itself."""
+
+    key_index: int
+    verified: bool
+    reason: str | None
+
+
+@dataclass(frozen=True)
+class SignatureVerification:
+    """Verification results for a signature in wire order."""
+
+    signature_index: int
+    results: tuple[KeyVerification, ...]
 
 
 def _signature_over(
@@ -176,35 +193,86 @@ class CoseSign:
             return Verification.fail(
                 "The given signature is not one of the signatures of this COSE_Sign message!"
             )
+        return self._verifier_for(signature, options, options.external_aad)(key)
+
+    def _verifier_for(
+        self,
+        signature: CoseSignature,
+        options: VerifyOptions,
+        external_aad: bytes | None,
+    ) -> Callable[[CoseKey], Verification]:
+        """Resolve common inputs once and encode Sig_structure at most once per row."""
         body_crit = verify_critical_header_parameters(
             self.protected_header, self.unprotected_header, options.also_understood
         )
         if not body_crit.verified:
-            return body_crit
+            return lambda _: body_crit
         sig_crit = verify_critical_header_parameters(
             signature.protected_header, signature.unprotected_header, options.also_understood
         )
         if not sig_crit.verified:
-            return sig_crit
+            return lambda _: sig_crit
         try:
             payload = resolve_payload(
                 self.payload, options.detached_payload, "this COSE_Sign message"
             )
-            alg = resolve_algorithm(
-                signature.protected_header,
-                signature.unprotected_header,
-                options.expected_algorithm or key.algorithm,
-                "This signature of a COSE_Sign message",
-            )
-            tbs = self.to_be_signed_bytes(
-                self.protected_header_bytes,
-                signature.protected_header_bytes,
-                payload,
-                options.external_aad,
-            )
         except CoseError as exc:
-            return Verification.fail(exc.message)
-        return verify_signature(alg, key, tbs, signature.signature)
+            failure = Verification.fail(exc.message)
+            return lambda _: failure
+
+        tbs: bytes | None = None
+
+        def verify_key(key: CoseKey) -> Verification:
+            nonlocal tbs
+            try:
+                alg = resolve_algorithm(
+                    signature.protected_header,
+                    signature.unprotected_header,
+                    options.expected_algorithm or key.algorithm,
+                    "This signature of a COSE_Sign message",
+                )
+                if tbs is None:
+                    tbs = self.to_be_signed_bytes(
+                        self.protected_header_bytes, signature.protected_header_bytes, payload, external_aad
+                    )
+            except CoseError as exc:
+                return Verification.fail(exc.message)
+            return verify_signature(alg, key, tbs, signature.signature)
+
+        return verify_key
+
+    def _check_pairs(self, key_count: int, options: VerifyOptions) -> None:
+        maximum = options.max_verification_pairs
+        if type(maximum) is not int or maximum < 0:
+            raise CoseError("max_verification_pairs must be a non-negative integer!")
+        if len(self.signatures) * key_count > maximum:
+            raise CoseError("The number of signature and key pairs exceeds max_verification_pairs!")
+
+    def verify_signatures(
+        self,
+        keys: Sequence[CoseKey],
+        options: VerifyOptions = DEFAULT_VERIFY_OPTIONS,
+        *,
+        external_aad_for_signature: Callable[[CoseSignature, int], bytes | None] | None = None,
+    ) -> tuple[SignatureVerification, ...]:
+        """Check each signature against each key, retaining aliases and failure reasons.
+
+        The optional callback overrides external_aad once per row. An invalid or
+        exceeded pair budget raises CoseError before invoking the callback.
+        """
+        self._check_pairs(len(keys), options)
+        candidates = tuple(keys)
+        rows = []
+        for i, signature in enumerate(self.signatures):
+            aad = (options.external_aad if external_aad_for_signature is None
+                   else external_aad_for_signature(signature, i))
+            verify_key = self._verifier_for(signature, options, aad)
+            results = []
+            for j, key in enumerate(candidates):
+                outcome = verify_key(key)
+                results.append(KeyVerification(j, outcome.verified, outcome.reason))
+            rows.append(SignatureVerification(i, tuple(results)))
+        return tuple(rows)
 
     def verify_any(
         self,
@@ -228,11 +296,10 @@ class CoseSign:
             return Verification.fail(
                 "The signature threshold exceeds the available keys or signatures!"
             )
-        maximum = options.max_verification_pairs
-        if type(maximum) is not int or maximum < 0:
-            return Verification.fail("max_verification_pairs must be a non-negative integer!")
-        if len(self.signatures) * len(keys) > maximum:
-            return Verification.fail("The number of signature and key pairs exceeds max_verification_pairs!")
+        try:
+            self._check_pairs(len(keys), options)
+        except CoseError as exc:
+            return Verification.fail(exc.message)
         candidates: dict[bytes, list[CoseKey]] = {}
         for key in keys:
             if key.key_type == KEY_TYPE_SYMMETRIC:
@@ -250,10 +317,11 @@ class CoseSign:
         for sig in self.signatures:
             if sig.signature in counted_sigs:
                 continue
+            verify_key = self._verifier_for(sig, options, options.external_aad)
             for tp, aliases in candidates.items():
                 if tp in counted_keys:
                     continue
-                if any(self.verify(sig, k, options).verified for k in aliases):
+                if any(verify_key(k).verified for k in aliases):
                     counted_keys.add(tp)
                     counted_sigs.add(sig.signature)
                     if len(counted_keys) == threshold:
