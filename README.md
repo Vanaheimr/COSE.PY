@@ -255,6 +255,23 @@ assert result.verified and result.signer is not None
 print("Trusted signer:", result.signer.subject.format_dn())
 ```
 
+## Parsing limits
+
+The per-string limit defaults to 16 MiB (16,777,216 bytes). It applies to each
+byte string and each UTF-8 text string in the outer CBOR item, including map
+keys. Chunks of one indefinite-length string count together. Separate strings
+have separate budgets. Zero permits only empty strings. The whole-message
+limit remains independent (32 MiB by default).
+
+Decoded inputs use their re-encoded size. Each chunk counts towards the
+65,536-item wire budget without adding a nesting level. CBOR depth starts
+at zero and cannot exceed 64. The defaults allow 64 signatures, 128 recipients
+and eight recipient levels. For multi-key verification, `VerifyOptions`
+limits signatures times supplied keys to 4,096 via `max_verification_pairs`.
+
+Pass `CoseParseLimits(max_string_bytes=4096)` as the `limits` argument
+to `parse_bytes` or `parse_cbor` on any message or key for a 4 KiB limit.
+
 ## Testing
 
 ```bash

@@ -18,6 +18,7 @@ from .cbor_bridge import (
     canonicalize_payload,
     cbor_as_bytes,
     cbor_type_name,
+    check_cbor_limits,
     decode_lenient,
     encode_preserve,
 )
@@ -224,14 +225,17 @@ class CoseMac:
         limits: CoseParseLimits = DEFAULT_PARSE_LIMITS,
     ) -> CoseMac:
         val = decode_lenient(data, limits)
-        return cls.parse_cbor(val, limits)
+        return cls._parse_checked(val, limits)
 
     @classmethod
     def parse_cbor(
-        cls,
-        value: Any,
-        limits: CoseParseLimits = DEFAULT_PARSE_LIMITS,
+        cls, value: Any, limits: CoseParseLimits = DEFAULT_PARSE_LIMITS,
     ) -> CoseMac:
+        check_cbor_limits(value, limits)
+        return cls._parse_checked(value, limits)
+
+    @classmethod
+    def _parse_checked(cls, value: Any, limits: CoseParseLimits) -> CoseMac:
         if isinstance(value, CborTag):
             if value.number != COSE_MAC_TAG:
                 raise CoseError(

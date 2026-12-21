@@ -147,6 +147,11 @@ class GoldenVectorTests(unittest.TestCase):
         self.assertEqual(len(two.signatures), 2)
         self.assertTrue(two.verify_all([pub11, pub_bilbo]).verified)
         self.assertTrue(two.verify_threshold([pub11, pub_bilbo], 2).verified)
+        keys = [pub11, pub_bilbo]
+        self.assertTrue(two.verify_all(keys, VerifyOptions(max_verification_pairs=4)).verified)
+        self.assertFalse(two.verify_all(keys, VerifyOptions(max_verification_pairs=3)).verified)
+        self.assertFalse(two.verify_threshold(keys, 1, VerifyOptions(max_verification_pairs=3)).verified)
+        self.assertFalse(two.verify_threshold([pub11] * 2049, 1).verified)
         self.assertFalse(two.verify_threshold([pub11], 2).verified)
         self.assertEqual(two.to_bytes(), two_signers)
 

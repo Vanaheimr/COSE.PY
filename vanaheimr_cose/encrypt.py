@@ -25,6 +25,7 @@ from .cbor_bridge import (
     CoseParseLimits,
     cbor_as_bytes,
     cbor_type_name,
+    check_cbor_limits,
     decode_lenient,
     encode_preserve,
 )
@@ -370,10 +371,17 @@ class CoseEncrypt0:
         limits: CoseParseLimits = DEFAULT_PARSE_LIMITS,
     ) -> CoseEncrypt0:
         val = decode_lenient(data, limits)
-        return cls.parse_cbor(val)
+        return cls._parse_checked(val)
 
     @classmethod
-    def parse_cbor(cls, value: Any) -> CoseEncrypt0:
+    def parse_cbor(
+        cls, value: Any, limits: CoseParseLimits = DEFAULT_PARSE_LIMITS,
+    ) -> CoseEncrypt0:
+        check_cbor_limits(value, limits)
+        return cls._parse_checked(value)
+
+    @classmethod
+    def _parse_checked(cls, value: Any) -> CoseEncrypt0:
         is_tagged, items = _untag(value, COSE_ENCRYPT0_TAG, 3, "COSE_Encrypt0")
         protected_bytes = cbor_as_bytes(items[0])
         if protected_bytes is None:
@@ -507,14 +515,17 @@ class CoseEncrypt:
         limits: CoseParseLimits = DEFAULT_PARSE_LIMITS,
     ) -> CoseEncrypt:
         val = decode_lenient(data, limits)
-        return cls.parse_cbor(val, limits)
+        return cls._parse_checked(val, limits)
 
     @classmethod
     def parse_cbor(
-        cls,
-        value: Any,
-        limits: CoseParseLimits = DEFAULT_PARSE_LIMITS,
+        cls, value: Any, limits: CoseParseLimits = DEFAULT_PARSE_LIMITS,
     ) -> CoseEncrypt:
+        check_cbor_limits(value, limits)
+        return cls._parse_checked(value, limits)
+
+    @classmethod
+    def _parse_checked(cls, value: Any, limits: CoseParseLimits) -> CoseEncrypt:
         is_tagged, items = _untag(value, COSE_ENCRYPT_TAG, 4, "COSE_Encrypt")
         protected_bytes = cbor_as_bytes(items[0])
         if protected_bytes is None:

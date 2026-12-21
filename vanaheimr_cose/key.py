@@ -18,10 +18,12 @@ from typing import Any
 from .algorithm import AlgorithmFamily, CoseAlgorithm, resolve_curve
 from .cbor_bridge import (
     DEFAULT_PARSE_LIMITS,
+    CoseParseLimits,
     CborMap,
     cbor_as_bytes,
     cbor_as_int,
     cbor_type_name,
+    check_cbor_limits,
     decode_lenient,
     encode_deterministic,
     encode_preserve,
@@ -431,12 +433,21 @@ class CoseKey:
         return key
 
     @classmethod
-    def parse_bytes(cls, data: bytes) -> CoseKey:
-        val = decode_lenient(data, DEFAULT_PARSE_LIMITS)
-        return cls.parse_cbor(val)
+    def parse_bytes(
+        cls, data: bytes, limits: CoseParseLimits = DEFAULT_PARSE_LIMITS,
+    ) -> CoseKey:
+        val = decode_lenient(data, limits)
+        return cls._parse_checked(val)
 
     @classmethod
-    def parse_cbor(cls, value: Any) -> CoseKey:
+    def parse_cbor(
+        cls, value: Any, limits: CoseParseLimits = DEFAULT_PARSE_LIMITS,
+    ) -> CoseKey:
+        check_cbor_limits(value, limits)
+        return cls._parse_checked(value)
+
+    @classmethod
+    def _parse_checked(cls, value: Any) -> CoseKey:
         if isinstance(value, CborMap):
             entries = value.entries
         elif isinstance(value, dict):

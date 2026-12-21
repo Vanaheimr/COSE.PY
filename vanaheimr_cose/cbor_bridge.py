@@ -13,7 +13,7 @@ Provides two CBOR modes:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 import math
 import struct
 from typing import Any
@@ -31,6 +31,22 @@ class CoseParseLimits:
     max_signatures: int = 64
     max_recipients: int = 128
     max_recipient_depth: int = 8
+    # Appended to preserve the positional arguments of existing callers.
+    max_string_bytes: int = 16 * 1024 * 1024
+
+    def __post_init__(self) -> None:
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if type(value) is not int or value < 0:
+                raise CoseError(f"{field.name} must be a non-negative integer!")
+        if self.max_depth > 64:
+            raise CoseError("max_depth cannot exceed 64 levels!")
+
+    def check_string_size(self, size: int) -> None:
+        if size > self.max_string_bytes:
+            raise CoseError(
+                f"COSE string size limit exceeded (maximum {self.max_string_bytes})!"
+            )
 
 
 DEFAULT_PARSE_LIMITS = CoseParseLimits()
@@ -256,6 +272,56 @@ def encode_deterministic(value: Any) -> bytes:
     return bytes(out)
 
 
+def check_cbor_limits(value: Any, limits: CoseParseLimits) -> None:
+    """Bound traversal before measuring the exact re-encoded size."""
+    items = 0
+    minimum = 0
+
+    def check_size(size: int) -> None:
+        if size > limits.max_message_bytes:
+            raise CoseError(f"COSE message size limit exceeded (maximum {limits.max_message_bytes})!")
+
+    def count_string(size: int) -> None:
+        nonlocal minimum
+        limits.check_string_size(size)
+        minimum += size
+        check_size(minimum)
+
+    def visit(item: Any, depth: int) -> None:
+        nonlocal items, minimum
+        minimum += 1
+        check_size(minimum)
+        items += 1
+        if depth > limits.max_depth:
+            raise CoseError(f"COSE nesting depth limit exceeded (maximum {limits.max_depth})!")
+        if items > limits.max_items:
+            raise CoseError(f"COSE item count limit exceeded (maximum {limits.max_items})!")
+        if isinstance(item, (bytes, bytearray)):
+            count_string(len(item))
+        elif isinstance(item, memoryview):
+            count_string(item.nbytes)
+        elif isinstance(item, str):
+            # Reject a clearly oversized string before encoding it.
+            limits.check_string_size(len(item))
+            try:
+                count_string(len(item.encode("utf-8")))
+            except UnicodeEncodeError as exc:
+                raise CoseError("Invalid UTF-8 in CBOR text string!") from exc
+        elif isinstance(item, CborTag):
+            visit(item.value, depth + 1)
+        elif isinstance(item, (list, tuple)):
+            for child in item:
+                visit(child, depth + 1)
+        elif isinstance(item, (CborMap, dict)):
+            entries = item.entries if isinstance(item, CborMap) else item.items()
+            for key, child in entries:
+                visit(key, depth + 1)
+                visit(child, depth + 1)
+
+    visit(value, 0)
+    check_size(len(encode_preserve(value)))
+
+
 class _LenientDecoder:
     def __init__(self, data: bytes, limits: CoseParseLimits) -> None:
         self.data = data
@@ -292,17 +358,28 @@ class _LenientDecoder:
             return int.from_bytes(self.read_slice(8), "big")
         raise CoseError(f"Invalid CBOR additional info {ai}!")
 
-    def read_item(self, depth: int) -> Any:
-        if depth > self.limits.max_depth:
-            raise CoseError(
-                f"COSE nesting depth limit exceeded (maximum {self.limits.max_depth})!"
-            )
+    def count_item(self) -> None:
         self.items += 1
         if self.items > self.limits.max_items:
             raise CoseError(
                 f"COSE item count limit exceeded (maximum {self.limits.max_items})!"
             )
 
+    def read_chunk(self, major: int, previous: int) -> bytes:
+        self.count_item()
+        initial = self.next_byte()
+        if initial >> 5 != major or initial & 31 == 31:
+            raise CoseError("Expected a definite string chunk of the same type!")
+        size = self.read_arg(initial & 31)
+        self.limits.check_string_size(previous + size)
+        return self.read_slice(size)
+
+    def read_item(self, depth: int) -> Any:
+        if depth > self.limits.max_depth:
+            raise CoseError(
+                f"COSE nesting depth limit exceeded (maximum {self.limits.max_depth})!"
+            )
+        self.count_item()
         initial = self.next_byte()
         major = initial >> 5
         ai = initial & 0x1F
@@ -320,27 +397,31 @@ class _LenientDecoder:
                     if self.data[self.pos] == 0xFF:
                         self.pos += 1
                         break
-                    chunk = self.read_item(depth + 1)
-                    if not isinstance(chunk, bytes):
-                        raise CoseError("Non-bytes chunk in indefinite byte string!")
-                    buf.extend(chunk)
+                    buf.extend(self.read_chunk(2, len(buf)))
                 return bytes(buf)
-            return self.read_slice(self.read_arg(ai))
+            size = self.read_arg(ai)
+            self.limits.check_string_size(size)
+            return self.read_slice(size)
         if major == 3:
             if ai == 31:
                 parts: list[str] = []
+                total = 0
                 while True:
                     if self.pos >= self.length:
                         raise CoseError("Unterminated indefinite text string!")
                     if self.data[self.pos] == 0xFF:
                         self.pos += 1
                         break
-                    chunk = self.read_item(depth + 1)
-                    if not isinstance(chunk, str):
-                        raise CoseError("Non-text chunk in indefinite text string!")
-                    parts.append(chunk)
+                    chunk = self.read_chunk(3, total)
+                    total += len(chunk)
+                    try:
+                        parts.append(chunk.decode("utf-8"))
+                    except UnicodeDecodeError as exc:
+                        raise CoseError("Invalid UTF-8 in CBOR text chunk!") from exc
                 return "".join(parts)
-            raw = self.read_slice(self.read_arg(ai))
+            size = self.read_arg(ai)
+            self.limits.check_string_size(size)
+            raw = self.read_slice(size)
             try:
                 return raw.decode("utf-8")
             except UnicodeDecodeError as exc:
@@ -427,7 +508,7 @@ class _LenientDecoder:
 
 
 def decode_lenient(data: bytes | bytearray | memoryview, limits: CoseParseLimits = DEFAULT_PARSE_LIMITS) -> Any:
-    """Lenient RFC 8949 CBOR decoder enforcing message size, nesting depth, and item limits."""
+    """Lenient RFC 8949 CBOR decoder enforcing message, string, depth and item limits."""
     raw = bytes(data)
     if len(raw) > limits.max_message_bytes:
         raise CoseError(

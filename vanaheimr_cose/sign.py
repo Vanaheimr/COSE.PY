@@ -18,6 +18,7 @@ from .cbor_bridge import (
     canonicalize_payload,
     cbor_as_bytes,
     cbor_type_name,
+    check_cbor_limits,
     decode_lenient,
     encode_preserve,
 )
@@ -227,6 +228,11 @@ class CoseSign:
             return Verification.fail(
                 "The signature threshold exceeds the available keys or signatures!"
             )
+        maximum = options.max_verification_pairs
+        if type(maximum) is not int or maximum < 0:
+            return Verification.fail("max_verification_pairs must be a non-negative integer!")
+        if len(self.signatures) * len(keys) > maximum:
+            return Verification.fail("The number of signature and key pairs exceeds max_verification_pairs!")
         candidates: dict[bytes, list[CoseKey]] = {}
         for key in keys:
             if key.key_type == KEY_TYPE_SYMMETRIC:
@@ -273,14 +279,17 @@ class CoseSign:
         limits: CoseParseLimits = DEFAULT_PARSE_LIMITS,
     ) -> CoseSign:
         val = decode_lenient(data, limits)
-        return cls.parse_cbor(val, limits)
+        return cls._parse_checked(val, limits)
 
     @classmethod
     def parse_cbor(
-        cls,
-        value: Any,
-        limits: CoseParseLimits = DEFAULT_PARSE_LIMITS,
+        cls, value: Any, limits: CoseParseLimits = DEFAULT_PARSE_LIMITS,
     ) -> CoseSign:
+        check_cbor_limits(value, limits)
+        return cls._parse_checked(value, limits)
+
+    @classmethod
+    def _parse_checked(cls, value: Any, limits: CoseParseLimits) -> CoseSign:
         if isinstance(value, CborTag):
             if value.number != COSE_SIGN_TAG:
                 raise CoseError(
