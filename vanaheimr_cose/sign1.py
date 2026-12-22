@@ -39,6 +39,7 @@ from .x5chain import (
     ChainValidationOptions,
     CoseCertificateChain,
     CoseCertificateHash,
+    check_chain_length,
 )
 
 COSE_SIGN1_TAG = 18
@@ -303,6 +304,14 @@ class CoseSign1:
         )
         if not crit.verified:
             return CertificateChainVerification.fail(crit.reason or "Critical header failure")
+        # Count before reading: the DER of every certificate is parsed below.
+        carried = self.protected_header.get(HeaderLabel.X5_CHAIN)
+        if carried is None:
+            carried = self.unprotected_header.get(HeaderLabel.X5_CHAIN)
+        if isinstance(carried, list):
+            length = check_chain_length(len(carried), chain_options)
+            if not length.verified:
+                return CertificateChainVerification.fail(length.reason or "Chain too long")
         try:
             chain = self.certificate_chain()
         except CoseError as exc:
