@@ -16,7 +16,9 @@ from .asn1 import UtcTimestamp
 from .cbor_bridge import cbor_as_bytes, cbor_as_int, cbor_type_name
 from .errors import CoseError, Verification
 from .hash import DigestAlgorithm, tags_equal
+from .headers import CoseHeaders
 from .key import CoseKey
+from .labels import HeaderLabel
 from .x509 import KeyUsageBit, X509Certificate, permits_names
 
 
@@ -177,6 +179,28 @@ class CoseCertificateChain:
             if not issued.verified:
                 return issued
         return Verification.ok()
+
+
+def x5chain_of(protected: CoseHeaders, unprotected: CoseHeaders) -> Any | None:
+    """The raw `x5chain` of one signer's header buckets, the protected one first."""
+    value = protected.get(HeaderLabel.X5_CHAIN)
+    return value if value is not None else unprotected.get(HeaderLabel.X5_CHAIN)
+
+
+def certificate_chain_of(
+    protected: CoseHeaders, unprotected: CoseHeaders
+) -> CoseCertificateChain | None:
+    value = x5chain_of(protected, unprotected)
+    return CoseCertificateChain.from_cbor(value) if value is not None else None
+
+
+def certificate_thumbprint_of(
+    protected: CoseHeaders, unprotected: CoseHeaders
+) -> CoseCertificateHash | None:
+    value = protected.get(HeaderLabel.X5_T)
+    if value is None:
+        value = unprotected.get(HeaderLabel.X5_T)
+    return CoseCertificateHash.from_cbor(value) if value is not None else None
 
 
 def _may_issue(cert: X509Certificate) -> Verification:

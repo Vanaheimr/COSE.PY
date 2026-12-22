@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Added `CoseSign.verify_with_certificate_chain`, which checks one signature
+  against the `x5chain` of its signer. `CoseSign.sign` and `add_signature`
+  write a chain given as `certificate_chain`. `CoseSignature` offers
+  `certificate_chain()` and `certificate_thumbprint()`.
 - Added `max_certificates` to the chain validation options. It limits the certificates
   in an `x5chain` and defaults to 16. Raise it explicitly for longer chains.
 - **Security.** An untrusted `x5chain` could hold thousands of certificates, and

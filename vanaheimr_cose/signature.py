@@ -13,6 +13,12 @@ from .algorithm import CoseAlgorithm
 from .cbor_bridge import cbor_as_bytes, cbor_type_name, encode_preserve
 from .errors import CoseError
 from .headers import CoseHeaders
+from .x5chain import (
+    CoseCertificateChain,
+    CoseCertificateHash,
+    certificate_chain_of,
+    certificate_thumbprint_of,
+)
 
 
 @dataclass(frozen=True)
@@ -46,6 +52,21 @@ class CoseSignature:
     @property
     def key_identifier(self) -> bytes | None:
         return self.protected_header.key_identifier or self.unprotected_header.key_identifier
+
+    def certificate_chain(self) -> CoseCertificateChain | None:
+        """The certificate chain of this signer (RFC 9360), from either header bucket.
+
+        It is untrusted until `CoseSign.verify_with_certificate_chain` has walked it to an
+        anchor. Raises CoseError when the parameter is present but is not a COSE_X509.
+        """
+        return certificate_chain_of(self.protected_header, self.unprotected_header)
+
+    def certificate_thumbprint(self) -> CoseCertificateHash | None:
+        """The certificate thumbprint of this signer, from either header bucket.
+
+        Raises CoseError when the parameter is present but is not a COSE_CertHash.
+        """
+        return certificate_thumbprint_of(self.protected_header, self.unprotected_header)
 
     @classmethod
     def parse_cbor(cls, value: Any) -> CoseSignature:

@@ -273,6 +273,28 @@ limit. A trust anchor counts only when the chain includes it. A longer chain
 fails before any of its certificates is read. Signatures are checked from the
 trust anchor down to the signer.
 
+In a `COSE_Sign` message every signer carries its own chain, in the header of its
+signature. A chain in the header of the message body names no signer and is not
+used. A verified chain vouches for one signature. To require several signers,
+collect the certified keys and count them with `verify_threshold`, which counts each
+key once.
+
+```python
+message = CoseSign.parse_bytes(
+    CoseSign.sign(payload, meter_key, certificate_chain=meter_chain)
+    .add_signature(operator_key, certificate_chain=operator_chain)
+    .to_bytes()
+)
+
+certified = []
+for signature in message.signatures:
+    result = message.verify_with_certificate_chain(signature, [root_anchor])
+    if result.signer is not None:
+        certified.append(result.signer.public_key)
+
+assert message.verify_threshold(certified, 2).verified
+```
+
 ## Parsing limits
 
 The per-string limit defaults to 16 MiB (16,777,216 bytes). It applies to each

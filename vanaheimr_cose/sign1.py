@@ -8,7 +8,7 @@ RFC 8152 v1 countersignatures (label 7), and RFC 9360 X.509 chain verification."
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .algorithm import AlgorithmFamily, CoseAlgorithm, sign_with, verify_with
@@ -39,7 +39,10 @@ from .x5chain import (
     ChainValidationOptions,
     CoseCertificateChain,
     CoseCertificateHash,
+    certificate_chain_of,
+    certificate_thumbprint_of,
     check_chain_length,
+    x5chain_of,
 )
 
 COSE_SIGN1_TAG = 18
@@ -115,6 +118,68 @@ def verify_signature(
     if ok:
         return Verification.ok()
     return Verification.fail("The signature is not valid for this payload and this key!")
+
+
+def verify_certified_signer(
+    protected: CoseHeaders,
+    unprotected: CoseHeaders,
+    trust_anchors: Sequence[X509Certificate],
+    verify_options: VerifyOptions,
+    chain_options: ChainValidationOptions,
+    what: str,
+    verify: Callable[[CoseKey, tuple[Any, ...]], Verification],
+) -> CertificateChainVerification:
+    """Walk the chain a signer carries to a trust anchor and verify with the key it ends in.
+
+    The signer is a COSE_Sign1 message or one signature of a COSE_Sign message. `verify`
+    checks the signature itself, and is told which header parameters have been processed
+    here on behalf of a `crit`. Internal.
+    """
+    understood = (*verify_options.also_understood, HeaderLabel.X5_CHAIN, HeaderLabel.X5_T)
+    crit = verify_critical_header_parameters(protected, unprotected, understood)
+    if not crit.verified:
+        return CertificateChainVerification.fail(crit.reason or "Critical header failure")
+    # Count before reading: the DER of every certificate is parsed below.
+    carried = x5chain_of(protected, unprotected)
+    if isinstance(carried, list):
+        length = check_chain_length(len(carried), chain_options)
+        if not length.verified:
+            return CertificateChainVerification.fail(length.reason or "Chain too long")
+    try:
+        chain = certificate_chain_of(protected, unprotected)
+    except CoseError as exc:
+        return CertificateChainVerification.fail(exc.message)
+    if chain is None:
+        return CertificateChainVerification.fail(f"{what} carries no certificate chain!")
+    try:
+        thumbprint = certificate_thumbprint_of(protected, unprotected)
+    except CoseError as exc:
+        return CertificateChainVerification.fail(exc.message)
+    if thumbprint is not None:
+        m = thumbprint.matches(chain.end_entity)
+        if not m.verified:
+            return CertificateChainVerification.fail(m.reason or "x5t mismatch")
+    val = chain.validate(trust_anchors, chain_options)
+    if not val.verified:
+        return CertificateChainVerification.fail(val.reason or "Chain validation failed")
+    if chain.end_entity.restricted_to_rsassa_pss:
+        try:
+            alg = resolve_algorithm(
+                protected,
+                unprotected,
+                verify_options.expected_algorithm,
+                what,
+            )
+        except CoseError:
+            alg = None
+        if alg is not None and alg.family is not AlgorithmFamily.RSA_PSS:
+            return CertificateChainVerification.fail(
+                f"The end-entity certificate '{chain.end_entity.subject}' restricts its key to RSASSA-PSS, but this message uses '{alg.alg_name}' [RFC 4055, Section 3.1]!"
+            )
+    res = verify(chain.public_key, understood)
+    if res.verified:
+        return CertificateChainVerification.ok(chain.end_entity)
+    return CertificateChainVerification.fail(res.reason or "Signature verification failed")
 
 
 @dataclass(frozen=True)
@@ -281,16 +346,10 @@ class CoseSign1:
     # --------------------------------------------------- X.509 (RFC 9360)
 
     def certificate_chain(self) -> CoseCertificateChain | None:
-        val = self.protected_header.get(HeaderLabel.X5_CHAIN)
-        if val is None:
-            val = self.unprotected_header.get(HeaderLabel.X5_CHAIN)
-        return CoseCertificateChain.from_cbor(val) if val is not None else None
+        return certificate_chain_of(self.protected_header, self.unprotected_header)
 
     def certificate_thumbprint(self) -> CoseCertificateHash | None:
-        val = self.protected_header.get(HeaderLabel.X5_T)
-        if val is None:
-            val = self.unprotected_header.get(HeaderLabel.X5_T)
-        return CoseCertificateHash.from_cbor(val) if val is not None else None
+        return certificate_thumbprint_of(self.protected_header, self.unprotected_header)
 
     def verify_with_certificate_chain(
         self,
@@ -298,63 +357,17 @@ class CoseSign1:
         verify_options: VerifyOptions = DEFAULT_VERIFY_OPTIONS,
         chain_options: ChainValidationOptions = DEFAULT_CHAIN_OPTIONS,
     ) -> CertificateChainVerification:
-        understood = (*verify_options.also_understood, HeaderLabel.X5_CHAIN, HeaderLabel.X5_T)
-        crit = verify_critical_header_parameters(
-            self.protected_header, self.unprotected_header, understood
+        return verify_certified_signer(
+            self.protected_header,
+            self.unprotected_header,
+            trust_anchors,
+            verify_options,
+            chain_options,
+            "This COSE_Sign1 message",
+            lambda key, understood: self.verify(
+                key, replace(verify_options, also_understood=understood)
+            ),
         )
-        if not crit.verified:
-            return CertificateChainVerification.fail(crit.reason or "Critical header failure")
-        # Count before reading: the DER of every certificate is parsed below.
-        carried = self.protected_header.get(HeaderLabel.X5_CHAIN)
-        if carried is None:
-            carried = self.unprotected_header.get(HeaderLabel.X5_CHAIN)
-        if isinstance(carried, list):
-            length = check_chain_length(len(carried), chain_options)
-            if not length.verified:
-                return CertificateChainVerification.fail(length.reason or "Chain too long")
-        try:
-            chain = self.certificate_chain()
-        except CoseError as exc:
-            return CertificateChainVerification.fail(exc.message)
-        if chain is None:
-            return CertificateChainVerification.fail(
-                "This COSE_Sign1 message carries no certificate chain!"
-            )
-        try:
-            thumbprint = self.certificate_thumbprint()
-        except CoseError as exc:
-            return CertificateChainVerification.fail(exc.message)
-        if thumbprint is not None:
-            m = thumbprint.matches(chain.end_entity)
-            if not m.verified:
-                return CertificateChainVerification.fail(m.reason or "x5t mismatch")
-        val = chain.validate(trust_anchors, chain_options)
-        if not val.verified:
-            return CertificateChainVerification.fail(val.reason or "Chain validation failed")
-        if chain.end_entity.restricted_to_rsassa_pss:
-            try:
-                alg = resolve_algorithm(
-                    self.protected_header,
-                    self.unprotected_header,
-                    verify_options.expected_algorithm,
-                    "This COSE_Sign1 message",
-                )
-            except CoseError:
-                alg = None
-            if alg is not None and alg.family is not AlgorithmFamily.RSA_PSS:
-                return CertificateChainVerification.fail(
-                    f"The end-entity certificate '{chain.end_entity.subject}' restricts its key to RSASSA-PSS, but this message uses '{alg.alg_name}' [RFC 4055, Section 3.1]!"
-                )
-        inner_opts = VerifyOptions(
-            external_aad=verify_options.external_aad,
-            detached_payload=verify_options.detached_payload,
-            expected_algorithm=verify_options.expected_algorithm,
-            also_understood=understood,
-        )
-        res = self.verify(chain.public_key, inner_opts)
-        if res.verified:
-            return CertificateChainVerification.ok(chain.end_entity)
-        return CertificateChainVerification.fail(res.reason or "Signature verification failed")
 
     # --------------------------------------------------- Countersignatures
 

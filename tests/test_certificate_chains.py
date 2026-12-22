@@ -2,7 +2,7 @@
 # This file is part of Vanaheimr COSE <https://github.com/Vanaheimr/COSE.PY>
 # SPDX-License-Identifier: Apache-2.0
 
-"""The work an untrusted certificate chain may cause, and the order of its checks."""
+"""Certificate chains: the work an untrusted one may cause, and those of several signers."""
 
 from __future__ import annotations
 
@@ -14,13 +14,20 @@ from vanaheimr_cose import (
     ChainValidationOptions,
     CoseAlgorithm,
     CoseCertificateChain,
+    CoseCertificateHash,
+    CoseCurve,
     CoseHeaders,
+    CoseKey,
+    CoseSign,
     CoseSign1,
+    CoseSignature,
     HeaderLabel,
+    Sign1Options,
     UtcTimestamp,
     VerifyOptions,
     X509Certificate,
 )
+from vanaheimr_cose.algorithm import sign_with
 
 # From the certificate corpus shared with COSE.TS.
 METROLOGY_ROOT = X509Certificate.parse(
@@ -68,6 +75,16 @@ EDWARDS_ROOT = X509Certificate.parse(
         "300E0603551D0F0101FF040403020284300506032B657003410002DC91D1C60B9B2CF2B41924AB3352AB4435"
         "D4A857B3563B4FEFA7B6C0DACEE9A7C99A0E84CA1F221DC3B9A4ABDD44670B4EDB2A678A6D12AC904409C383"
         "4200"
+    )
+)
+EDWARDS_METER = X509Certificate.parse(
+    bytes.fromhex(
+        "308201013081B4A003020102020203F2300506032B6570301A3118301606035504030C0F4564776172647320"
+        "526F6F74204341301E170D3234303130313030303030305A170D3334303130313030303030305A3018311630"
+        "1406035504030C0D4D657465722045643235353139302A300506032B65700321003D4017C3E843895A92B70A"
+        "A74D1B7EBC9C982CCF2EC4968CC0CD55F12AF4660CA320301E300C0603551D130101FF04023000300E060355"
+        "1D0F0101FF040403020780300506032B6570034100F82D59FEFD2E8346336EFA9DDDADCDF06AF43B888C1B43"
+        "650F8DD123DB6B9304B0E4DD975E4A1A0A5D3CD81E42EBE93F04323B3B96EDE3A39583342AE2C11B02"
     )
 )
 OTHER_ROOT = X509Certificate.parse(
@@ -172,6 +189,155 @@ class TestChainLimits(unittest.TestCase):
                 message.verify_with_certificate_chain([METROLOGY_ROOT], VerifyOptions(), limited(17)),
                 "could not be read",
             )
+
+
+CONTENT = b"This is the content."
+METER_KEY = CoseKey.from_private_scalar(
+    CoseCurve.BRAINPOOL_P256R1,
+    bytes.fromhex("08F001BB03BEF4FBD1C59F10B50555CD37D2B53421331DBFA98815A581326FB3"),
+    algorithm=CoseAlgorithm.ESB256,
+)
+EDWARDS_KEY = CoseKey.from_private_scalar(
+    CoseCurve.ED25519,
+    bytes.fromhex("4CCD089B28FF96DA9DB6C346EC114E0F5B8A319F35ABA624DA8CF6ED4FB8A6FB"),
+    algorithm=CoseAlgorithm.ED25519,
+)
+METER_CHAIN = CoseCertificateChain([METER, MANUFACTURER_CA])
+EDWARDS_CHAIN = CoseCertificateChain([EDWARDS_METER])
+ANCHORS = [METROLOGY_ROOT, EDWARDS_ROOT]
+
+
+def custom(
+    signer: CoseHeaders,
+    body: CoseHeaders = CoseHeaders.empty(),
+    body_unprotected: CoseHeaders | None = None,
+) -> CoseSign:
+    """One signature by the Ed25519 meter, with arbitrary headers."""
+    protected = signer.to_protected_bytes()
+    signature = sign_with(
+        CoseAlgorithm.ED25519,
+        EDWARDS_KEY.curve,
+        CoseSign.to_be_signed_bytes(body.to_protected_bytes(), protected, CONTENT),
+        EDWARDS_KEY.check_signing_key(CoseAlgorithm.ED25519),
+    )
+    return CoseSign.create(
+        body.to_protected_bytes(),
+        body_unprotected,
+        CONTENT,
+        [CoseSignature.create(protected, None, signature)],
+    )
+
+
+def certified(message: CoseSign) -> list[CoseKey]:
+    results = [
+        message.verify_with_certificate_chain(signature, ANCHORS, chain_options=OPTIONS)
+        for signature in message.signatures
+    ]
+    return [result.signer.public_key for result in results if result.signer is not None]
+
+
+class TestSignerChains(unittest.TestCase):
+    def setUp(self) -> None:
+        self.message = CoseSign.parse_bytes(
+            CoseSign.sign(CONTENT, METER_KEY, certificate_chain=METER_CHAIN)
+            .add_signature(EDWARDS_KEY, certificate_chain=EDWARDS_CHAIN)
+            .to_bytes()
+        )
+        self.headers = CoseHeaders.create(algorithm=CoseAlgorithm.ED25519)
+        self.chained = self.headers.with_param(HeaderLabel.X5_CHAIN, EDWARDS_CHAIN.to_cbor())
+
+    def verified(self, message: CoseSign, options: ChainValidationOptions = OPTIONS) -> bool:
+        result = message.verify_with_certificate_chain(
+            message.signatures[0], ANCHORS, chain_options=options
+        )
+        self.assertEqual(result.verified, result.reason is None)
+        return result.verified
+
+    def test_names_the_certified_signer_of_every_signature(self) -> None:
+        signers = []
+        for signature in self.message.signatures:
+            self.assertTrue(signature.protected_header.has(HeaderLabel.X5_CHAIN))
+            result = self.message.verify_with_certificate_chain(
+                signature, ANCHORS, chain_options=OPTIONS
+            )
+            signers.append(result.signer)
+        self.assertEqual([METER, EDWARDS_METER], signers)
+        chain = self.message.signatures[0].certificate_chain()
+        assert chain is not None
+        self.assertEqual(2, len(chain.certificates))
+
+    def test_certified_keys_count_as_distinct_signers(self) -> None:
+        self.assertTrue(self.message.verify_all(certified(self.message)).verified)
+        twice = CoseSign.create(b"", None, CONTENT, [self.message.signatures[1]] * 2)
+        self.assertEqual(2, len(certified(twice)))
+        self.assertFalse(twice.verify_threshold(certified(twice), 2).verified)
+
+    def test_binds_each_chain_to_the_signature_that_carries_it(self) -> None:
+        first, second = self.message.signatures
+        swapped = CoseSignature.create(first.protected_header_bytes, None, second.signature)
+        self.assertFalse(self.verified(CoseSign.create(b"", None, CONTENT, [swapped])))
+        # A valid chain for somebody else's key.
+        borrowed = CoseSign.sign(CONTENT, EDWARDS_KEY, certificate_chain=METER_CHAIN)
+        self.assertFalse(self.verified(borrowed))
+        foreign = self.message.verify_with_certificate_chain(
+            borrowed.signatures[0], ANCHORS, chain_options=OPTIONS
+        )
+        self.assertIn("not one of the signatures", foreign.reason or "")
+
+    def test_refuses_missing_malformed_untrusted_and_oversized_chains(self) -> None:
+        bare = CoseSign.sign(CONTENT, METER_KEY)
+        self.assertEqual(
+            "This signature of a COSE_Sign message carries no certificate chain!",
+            bare.verify_with_certificate_chain(bare.signatures[0], ANCHORS).reason,
+        )
+        malformed = custom(self.headers.with_param(HeaderLabel.X5_CHAIN, 1))
+        self.assertFalse(self.verified(malformed))
+        self.assertTrue(self.verified(self.message, limited(2)))
+        self.assertFalse(self.verified(self.message, limited(1)))
+        late = ChainValidationOptions(at=UtcTimestamp.parse_iso8601("2099-01-01T00:00:00Z"))
+        self.assertFalse(self.verified(self.message, late))
+        for anchors in ([], [OTHER_ROOT]):
+            result = self.message.verify_with_certificate_chain(
+                self.message.signatures[0], anchors, chain_options=OPTIONS
+            )
+            self.assertFalse(result.verified)
+
+    def test_holds_a_thumbprint_to_the_certificate_that_travelled(self) -> None:
+        for certificate, expected in ((EDWARDS_METER, True), (METER, False)):
+            thumbprint = CoseCertificateHash.from_certificate(certificate)
+            message = custom(self.chained.with_param(HeaderLabel.X5_T, thumbprint.to_cbor()))
+            self.assertEqual(thumbprint, message.signatures[0].certificate_thumbprint())
+            self.assertEqual(expected, self.verified(message))
+
+    def test_ignores_a_chain_in_the_body(self) -> None:
+        body = CoseHeaders([(HeaderLabel.X5_CHAIN, EDWARDS_CHAIN.to_cbor())])
+        self.assertFalse(self.verified(custom(self.headers, body)))
+        self.assertFalse(self.verified(custom(self.headers, CoseHeaders.empty(), body)))
+
+    def test_understands_a_critical_chain_of_the_signature_but_not_of_the_body(self) -> None:
+        crit = (HeaderLabel.CRITICAL, [HeaderLabel.X5_CHAIN])
+        demanding = custom(self.chained.with_param(*crit))
+        self.assertTrue(self.verified(demanding))
+        self.assertFalse(demanding.verify(demanding.signatures[0], EDWARDS_METER.public_key).verified)
+        body = CoseHeaders([(HeaderLabel.X5_CHAIN, EDWARDS_CHAIN.to_cbor()), crit])
+        self.assertFalse(self.verified(custom(self.chained, body)))
+
+    def test_passes_detached_payloads_and_external_data_through(self) -> None:
+        detached = CoseSign.sign(
+            CONTENT,
+            METER_KEY,
+            Sign1Options(detach_payload=True, external_aad=b"aad"),
+            certificate_chain=METER_CHAIN,
+        )
+        for options, expected in (
+            (VerifyOptions(detached_payload=CONTENT, external_aad=b"aad"), True),
+            (VerifyOptions(detached_payload=CONTENT), False),
+            (VerifyOptions(external_aad=b"aad"), False),
+        ):
+            result = detached.verify_with_certificate_chain(
+                detached.signatures[0], ANCHORS, options, OPTIONS
+            )
+            self.assertEqual(expected, result.verified)
 
 
 if __name__ == "__main__":

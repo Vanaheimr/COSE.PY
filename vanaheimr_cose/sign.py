@@ -32,14 +32,19 @@ from .headers import (
     verify_critical_header_parameters,
 )
 from .key import CoseKey
+from .labels import HeaderLabel
 from .sign1 import (
     DEFAULT_SIGN1_OPTIONS,
     DEFAULT_VERIFY_OPTIONS,
+    CertificateChainVerification,
     Sign1Options,
     VerifyOptions,
+    verify_certified_signer,
     verify_signature,
 )
 from .signature import CoseSignature
+from .x509 import X509Certificate
+from .x5chain import DEFAULT_CHAIN_OPTIONS, ChainValidationOptions, CoseCertificateChain
 
 COSE_SIGN_TAG = 98
 SIGNATURE_CONTEXT = "Signature"
@@ -67,12 +72,16 @@ def _signature_over(
     payload: bytes,
     key: CoseKey,
     options: Sign1Options,
+    certificate_chain: CoseCertificateChain | None,
 ) -> CoseSignature:
     alg = key.algorithm
     if alg is None:
         raise CoseError("The COSE key does not name the signature algorithm to use!")
     kid = options.resolve_kid(key)
-    protected_bytes = CoseHeaders.create(algorithm=alg).to_protected_bytes()
+    protected = CoseHeaders.create(algorithm=alg)
+    if certificate_chain is not None:
+        protected = protected.with_param(HeaderLabel.X5_CHAIN, certificate_chain.to_cbor())
+    protected_bytes = protected.to_protected_bytes()
     signing_mat = key.check_signing_key(alg)
     tbs = CoseSign.to_be_signed_bytes(
         body_protected, protected_bytes, payload, options.external_aad
@@ -154,11 +163,19 @@ class CoseSign:
         payload: bytes,
         key: CoseKey,
         options: Sign1Options = DEFAULT_SIGN1_OPTIONS,
+        *,
+        certificate_chain: CoseCertificateChain | None = None,
     ) -> CoseSign:
+        """Sign a payload with a first signer.
+
+        `certificate_chain` holds the certificates of this signer, end-entity first. They
+        travel as `x5chain` in the protected bucket of its signature. The chain is written
+        as given: whether it is valid and certifies the key is for the verifier to find out.
+        """
         signed = canonicalize_payload(payload) if options.canonicalize_payload else bytes(payload)
         if options.detach_payload and signed != payload:
             raise CoseError("Detached payload differs from its canonical CBOR encoding!")
-        first_sig = _signature_over(b"", signed, key, options)
+        first_sig = _signature_over(b"", signed, key, options, certificate_chain)
         return cls.create(
             b"",
             CoseHeaders.empty(),
@@ -172,9 +189,14 @@ class CoseSign:
         key: CoseKey,
         options: Sign1Options = DEFAULT_SIGN1_OPTIONS,
         detached_payload: bytes | None = None,
+        *,
+        certificate_chain: CoseCertificateChain | None = None,
     ) -> CoseSign:
+        """Return a copy with one more signer, which may bring its own `certificate_chain`."""
         payload = resolve_payload(self.payload, detached_payload, "this COSE_Sign message")
-        next_sig = _signature_over(self.protected_header_bytes, payload, key, options)
+        next_sig = _signature_over(
+            self.protected_header_bytes, payload, key, options, certificate_chain
+        )
         return CoseSign.create(
             self.protected_header_bytes,
             self.unprotected_header,
@@ -195,20 +217,60 @@ class CoseSign:
             )
         return self._verifier_for(signature, options, options.external_aad)(key)
 
+    def verify_with_certificate_chain(
+        self,
+        signature: CoseSignature,
+        trust_anchors: Sequence[X509Certificate],
+        verify_options: VerifyOptions = DEFAULT_VERIFY_OPTIONS,
+        chain_options: ChainValidationOptions = DEFAULT_CHAIN_OPTIONS,
+    ) -> CertificateChainVerification:
+        """Verify one signature of this message against the certificate chain it carries.
+
+        The chain is walked to one of the trust anchors, and the signature has to verify with
+        the key of its end-entity certificate. Every signer brings its own chain. One in the
+        header of the message body names no signer and is not looked at.
+
+        A success vouches for this one signature. To count signers, collect the keys
+        certified this way and pass them to `verify_threshold` or `verify_all`, which count
+        every key once.
+        """
+        if signature not in self.signatures:
+            return CertificateChainVerification.fail(
+                "The given signature is not one of the signatures of this COSE_Sign message!"
+            )
+        return verify_certified_signer(
+            signature.protected_header,
+            signature.unprotected_header,
+            trust_anchors,
+            verify_options,
+            chain_options,
+            "This signature of a COSE_Sign message",
+            lambda key, understood: self._verifier_for(
+                signature, verify_options, verify_options.external_aad, understood
+            )(key),
+        )
+
     def _verifier_for(
         self,
         signature: CoseSignature,
         options: VerifyOptions,
         external_aad: bytes | None,
+        understood: tuple[Any, ...] | None = None,
     ) -> Callable[[CoseKey], Verification]:
-        """Resolve common inputs once and encode Sig_structure at most once per row."""
+        """Resolve common inputs once and encode Sig_structure at most once per row.
+
+        Header parameters `understood` on behalf of the signature alone do not satisfy a
+        `crit` of the body.
+        """
         body_crit = verify_critical_header_parameters(
             self.protected_header, self.unprotected_header, options.also_understood
         )
         if not body_crit.verified:
             return lambda _: body_crit
         sig_crit = verify_critical_header_parameters(
-            signature.protected_header, signature.unprotected_header, options.also_understood
+            signature.protected_header,
+            signature.unprotected_header,
+            options.also_understood if understood is None else understood,
         )
         if not sig_crit.verified:
             return lambda _: sig_crit
