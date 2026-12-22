@@ -223,6 +223,8 @@ class CoseSign:
         trust_anchors: Sequence[X509Certificate],
         verify_options: VerifyOptions = DEFAULT_VERIFY_OPTIONS,
         chain_options: ChainValidationOptions = DEFAULT_CHAIN_OPTIONS,
+        *,
+        require_protected_certificate: bool = False,
     ) -> CertificateChainVerification:
         """Verify one signature of this message against the certificate chain it carries.
 
@@ -233,6 +235,9 @@ class CoseSign:
         A success vouches for this one signature. To count signers, collect the keys
         certified this way and pass them to `verify_threshold` or `verify_all`, which count
         every key once.
+
+        `require_protected_certificate` refuses a signature whose protected header holds
+        neither `x5chain` nor `x5t`, as on `CoseSign1`.
         """
         if signature not in self.signatures:
             return CertificateChainVerification.fail(
@@ -248,6 +253,7 @@ class CoseSign:
             lambda key, understood: self._verifier_for(
                 signature, verify_options, verify_options.external_aad, understood
             )(key),
+            require_protected_certificate,
         )
 
     def _verifier_for(

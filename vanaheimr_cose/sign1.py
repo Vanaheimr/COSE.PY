@@ -128,6 +128,7 @@ def verify_certified_signer(
     chain_options: ChainValidationOptions,
     what: str,
     verify: Callable[[CoseKey, tuple[Any, ...]], Verification],
+    require_protected_certificate: bool,
 ) -> CertificateChainVerification:
     """Walk the chain a signer carries to a trust anchor and verify with the key it ends in.
 
@@ -159,6 +160,17 @@ def verify_certified_signer(
         m = thumbprint.matches(chain.end_entity)
         if not m.verified:
             return CertificateChainVerification.fail(m.reason or "x5t mismatch")
+    # A thumbprint in the protected header has just been matched, so it protects a chain in
+    # the unprotected one.
+    if (
+        require_protected_certificate
+        and not protected.has(HeaderLabel.X5_CHAIN)
+        and not protected.has(HeaderLabel.X5_T)
+    ):
+        return CertificateChainVerification.fail(
+            f'{what} does not protect its end-entity certificate: neither "x5chain" nor '
+            '"x5t" is in its protected header [RFC 9360, Section 2]!'
+        )
     val = chain.validate(trust_anchors, chain_options)
     if not val.verified:
         return CertificateChainVerification.fail(val.reason or "Chain validation failed")
@@ -356,7 +368,17 @@ class CoseSign1:
         trust_anchors: Sequence[X509Certificate],
         verify_options: VerifyOptions = DEFAULT_VERIFY_OPTIONS,
         chain_options: ChainValidationOptions = DEFAULT_CHAIN_OPTIONS,
+        *,
+        require_protected_certificate: bool = False,
     ) -> CertificateChainVerification:
+        """Verify this message against the certificate chain it carries.
+
+        `require_protected_certificate` refuses a message whose protected header holds
+        neither `x5chain` nor `x5t`. RFC 9360 section 2 requires the end-entity certificate
+        to be integrity protected. The default accepts such a message, because the
+        certificate may be protected through the external AAD, which only the application
+        knows.
+        """
         return verify_certified_signer(
             self.protected_header,
             self.unprotected_header,
@@ -367,6 +389,7 @@ class CoseSign1:
             lambda key, understood: self.verify(
                 key, replace(verify_options, also_understood=understood)
             ),
+            require_protected_certificate,
         )
 
     # --------------------------------------------------- Countersignatures

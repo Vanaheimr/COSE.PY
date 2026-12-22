@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Added `require_protected_certificate` to both `verify_with_certificate_chain` methods.
+  It refuses a signer whose protected header holds neither `x5chain` nor `x5t`,
+  as RFC 9360 section 2 asks for. The default still accepts such a message.
 - Added `CoseSign.verify_with_certificate_chain`, which checks one signature
   against the `x5chain` of its signer. `CoseSign.sign` and `add_signature`
   write a chain given as `certificate_chain`. `CoseSignature` offers

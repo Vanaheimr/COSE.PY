@@ -322,6 +322,46 @@ class TestSignerChains(unittest.TestCase):
         body = CoseHeaders([(HeaderLabel.X5_CHAIN, EDWARDS_CHAIN.to_cbor()), crit])
         self.assertFalse(self.verified(custom(self.chained, body)))
 
+    def test_can_require_a_protected_certificate(self) -> None:
+        chain = CoseHeaders([(HeaderLabel.X5_CHAIN, EDWARDS_CHAIN.to_cbor())])
+        thumbprint = CoseCertificateHash.from_certificate(EDWARDS_METER).to_cbor()
+        printed = self.headers.with_param(HeaderLabel.X5_T, thumbprint)
+        empty = CoseHeaders.empty()
+        in_body = CoseHeaders([(HeaderLabel.X5_T, thumbprint)])
+        for signer, unprotected, body, expected in (
+            (self.chained, empty, empty, True),
+            (printed, chain, empty, True),
+            (self.headers, chain, empty, False),
+            (self.headers, chain.with_param(HeaderLabel.X5_T, thumbprint), empty, False),
+            (self.headers, chain, in_body, False),
+        ):
+            signed = custom(signer, body)
+            signature = CoseSignature.create(
+                signer.to_protected_bytes(), unprotected, signed.signatures[0].signature
+            )
+            many = CoseSign.create(body.to_protected_bytes(), None, CONTENT, [signature])
+            one = CoseSign1.sign_with_headers(CONTENT, EDWARDS_KEY, signer, unprotected)
+            for required in (False, True):
+                results = {
+                    "This COSE_Sign1 message": one.verify_with_certificate_chain(
+                        ANCHORS, chain_options=OPTIONS, require_protected_certificate=required
+                    ),
+                    "This signature of a COSE_Sign message": many.verify_with_certificate_chain(
+                        many.signatures[0],
+                        ANCHORS,
+                        chain_options=OPTIONS,
+                        require_protected_certificate=required,
+                    ),
+                }
+                for what, result in results.items():
+                    self.assertEqual(expected or not required, result.verified, result.reason)
+                    if not result.verified:
+                        self.assertEqual(
+                            f'{what} does not protect its end-entity certificate: neither "x5chain" '
+                            'nor "x5t" is in its protected header [RFC 9360, Section 2]!',
+                            result.reason,
+                        )
+
     def test_passes_detached_payloads_and_external_data_through(self) -> None:
         detached = CoseSign.sign(
             CONTENT,
