@@ -24,7 +24,7 @@ Python implementation of **CBOR Object Signing and Encryption**
 ## Features
 
 - **COSE Envelopes**: `CoseSign1` (+ RFC 9338 v2 & RFC 8152 v1 countersignatures), `CoseSign` / `CoseSignature`, `CoseMac0`, `CoseMac`, `CoseEncrypt0`, `CoseEncrypt`, `CoseRecipient`, `CoseKey` (+ RFC 9679 thumbprints).
-- **ECDSA (RFC 6979 deterministic, `lowS=False`)**: `ES256`/`384`/`512`, `ES256K`, `ESP256`/`384`/`512`, `ESB256`/`320`/`384`/`512` across all 8 COSE EC2 curves (`P-256`, `P-384`, `P-521`, `secp256k1`, `brainpoolP256r1`, `brainpoolP320r1`, `brainpoolP384r1`, `brainpoolP512r1`).
+- **ECDSA (RFC 6979 deterministic, `lowS=False`)**: `ES256`/`384`/`512`, `ES256K`, `ESP256`/`384`/`512`, `ESB256`/`320`/`384`/`512` across all 8 COSE EC2 curves (`P-256`, `P-384`, `P-521`, `secp256k1`, `brainpoolP256r1`, `brainpoolP320r1`, `brainpoolP384r1`, `brainpoolP512r1`). OpenSSL computes them, through `cryptography`, and is built to handle private keys in constant time.
 - **EdDSA (strict RFC 8032)**: `EdDSA`, `Ed25519`, `Ed448`.
 - **Post-Quantum ML-DSA (FIPS 204 / RFC 9964)**: `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`.
 - **Hybrid Post-Quantum Composite (RFC 10073)**: `ML-DSA-44-Ed25519`.
@@ -33,6 +33,10 @@ Python implementation of **CBOR Object Signing and Encryption**
 - **Strict ASN.1 DER & X.509 (RFC 5280 / RFC 9360)**: `x5chain`, `x5t`, full path validation including Brainpool, EdDSA, ML-DSA, and composite certificates.
 
 ## Installation
+
+This package needs `cryptography` 51.0 or newer, the first release with
+`brainpoolP320r1`. Packages of Linux distributions are often older. The wheels
+on PyPI bring a suitable OpenSSL with them.
 
 ```bash
 git clone https://github.com/Vanaheimr/COSE.PY.git

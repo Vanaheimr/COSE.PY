@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- **Security.** ECDSA and ECDH on the EC2 curves now use OpenSSL through
+  `cryptography`. The pure-Python arithmetic took longer or shorter depending
+  on the private key and the nonce, which could reveal the key to someone who
+  measures many signatures. Signatures are the same bytes as before.
+- **Dependency.** `cryptography` 51.0 or newer is required, up from 41.0. It is
+  the first release with `brainpoolP320r1`.
+- `ecdsa_sign` and `ecdsa_verify` refuse a hash that is not 32, 48 or 64 bytes
+  long. No COSE algorithm uses another length.
 - **Security.** `repr` and `str` of `CoseKey`, `RsaPrivateKey` and
   `RsaOtherPrime` printed the private key, which could end up in a log. Secret
   values now appear as `<redacted>` or are left out. Of an unknown key
