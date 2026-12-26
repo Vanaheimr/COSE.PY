@@ -31,22 +31,26 @@ class RsaPublicKey:
 
 @dataclass(frozen=True)
 class RsaOtherPrime:
-    r: bytes
-    d: bytes
-    t: bytes
+    """A further prime factor. All three values are secret, and `repr` prints none."""
+
+    r: bytes = field(repr=False)
+    d: bytes = field(repr=False)
+    t: bytes = field(repr=False)
 
 
 @dataclass(frozen=True)
 class RsaPrivateKey:
+    """An RSA private key. `repr` prints the modulus and the public exponent only."""
+
     n: bytes
     e: bytes
-    d: bytes
-    p: bytes
-    q: bytes
-    dp: bytes
-    dq: bytes
-    q_inv: bytes
-    other: tuple[RsaOtherPrime, ...] = field(default_factory=tuple)
+    d: bytes = field(repr=False)
+    p: bytes = field(repr=False)
+    q: bytes = field(repr=False)
+    dp: bytes = field(repr=False)
+    dq: bytes = field(repr=False)
+    q_inv: bytes = field(repr=False)
+    other: tuple[RsaOtherPrime, ...] = field(default_factory=tuple, repr=False)
 
     def public_key(self) -> RsaPublicKey:
         return RsaPublicKey(self.n, self.e)

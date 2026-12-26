@@ -11,7 +11,7 @@ Symmetric (kty=4), and AKP (kty=7, ML-DSA & Composite).
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from enum import IntEnum
 from typing import Any
 
@@ -152,9 +152,30 @@ def _akp_public_key_for(algorithm: CoseAlgorithm, seed: bytes) -> bytes:
     raise CoseError(f"The COSE algorithm '{algorithm.alg_name}' is not an AKP algorithm!")
 
 
+# The fields of a CoseKey that `repr` may print. A field missing here is redacted.
+_PRINTABLE_FIELDS = frozenset(
+    {
+        "key_type",
+        "key_identifier",
+        "algorithm",
+        "key_operations",
+        "curve_id",
+        "x",
+        "y",
+        "pub_key",
+        "n",
+        "e",
+    }
+)
+
+
 @dataclass(frozen=True)
 class CoseKey:
-    """A COSE_Key (RFC 9052 §7, RFC 8230, RFC 9053, RFC 9964, RFC 10073)."""
+    """A COSE_Key (RFC 9052 §7, RFC 8230, RFC 9053, RFC 9964, RFC 10073).
+
+    `repr` and `str` never print secrets: they name the private fields that are
+    set and show `<redacted>` for their values.
+    """
 
     key_type: int
     key_identifier: bytes | None = None
@@ -176,6 +197,20 @@ class CoseKey:
     q_inv: bytes | None = None
     other: Any | None = None
     additional: tuple[tuple[Any, Any], ...] = field(default_factory=tuple)
+
+    def __repr__(self) -> str:
+        shown = []
+        for item in fields(self):
+            value = getattr(self, item.name)
+            if item.name == "additional":
+                # An unknown parameter may be private, so only its label is shown.
+                text = "{" + ", ".join(f"{label!r}: <redacted>" for label, _ in value) + "}"
+            elif value is None or item.name in _PRINTABLE_FIELDS:
+                text = repr(value)
+            else:
+                text = "<redacted>"
+            shown.append(f"{item.name}={text}")
+        return f"CoseKey({', '.join(shown)})"
 
     def _has_agreement_curve(self) -> bool:
         c = self.curve
