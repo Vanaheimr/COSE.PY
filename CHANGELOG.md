@@ -6,6 +6,10 @@
   `cryptography`. The pure-Python arithmetic took longer or shorter depending
   on the private key and the nonce, which could reveal the key to someone who
   measures many signatures. Signatures are the same bytes as before.
+- **Security.** Ed25519 and Ed448 now sign and derive public keys with OpenSSL,
+  for the same reason. Signatures are the same bytes as before, and
+  verification accepts and refuses the same signatures. Ed448 is still verified
+  in Python, because OpenSSL accepts Ed448 signatures that this library refuses.
 - **Dependency.** `cryptography` 51.0 or newer is required, up from 41.0. It is
   the first release with `brainpoolP320r1`.
 - `ecdsa_sign` and `ecdsa_verify` refuse a hash that is not 32, 48 or 64 bytes
