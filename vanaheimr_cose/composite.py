@@ -84,6 +84,7 @@ def composite_sign(
     message: bytes,
     private_key: bytes,
     context: bytes = b"",
+    deterministic: bool = False,
 ) -> bytes:
     if len(private_key) != scheme.private_key_size:
         raise CoseError(
@@ -95,6 +96,7 @@ def composite_sign(
         m_prime,
         private_key[:MLDSA_SEED_SIZE],
         scheme.label.encode("ascii"),
+        deterministic,
     )
     ed_sig = eddsa_sign(CoseCurve.ED25519, m_prime, private_key[MLDSA_SEED_SIZE:])
     return mldsa_sig + ed_sig

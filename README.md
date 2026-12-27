@@ -26,7 +26,7 @@ Python implementation of **CBOR Object Signing and Encryption**
 - **COSE Envelopes**: `CoseSign1` (+ RFC 9338 v2 & RFC 8152 v1 countersignatures), `CoseSign` / `CoseSignature`, `CoseMac0`, `CoseMac`, `CoseEncrypt0`, `CoseEncrypt`, `CoseRecipient`, `CoseKey` (+ RFC 9679 thumbprints).
 - **ECDSA (RFC 6979 deterministic, `lowS=False`)**: `ES256`/`384`/`512`, `ES256K`, `ESP256`/`384`/`512`, `ESB256`/`320`/`384`/`512` across all 8 COSE EC2 curves (`P-256`, `P-384`, `P-521`, `secp256k1`, `brainpoolP256r1`, `brainpoolP320r1`, `brainpoolP384r1`, `brainpoolP512r1`). OpenSSL computes them, through `cryptography`, and is built to handle private keys in constant time.
 - **EdDSA (strict RFC 8032)**: `EdDSA`, `Ed25519`, `Ed448`. Signing uses OpenSSL too. See the [security notes](#security-notes) for verification.
-- **Post-Quantum ML-DSA (FIPS 204 / RFC 9964)**: `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`.
+- **Post-Quantum ML-DSA (FIPS 204 / RFC 9964)**: `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`, computed by OpenSSL. Signatures differ each time unless `Sign1Options(deterministic=True)` is given.
 - **Hybrid Post-Quantum Composite (RFC 10073)**: `ML-DSA-44-Ed25519`.
 - **RSA (RFC 8230 / 8812, 2-prime & multi-prime CRT)**: `PS256`/`384`/`512`, `RS256`/`384`/`512`. Signing uses OpenSSL.
 - **HMAC, AEAD, Key Wrap & ECDH-ES**: `HMAC 256/64`, `HMAC 256/256`, `HMAC 384/384`, `HMAC 512/512`, `A128GCM`/`A192GCM`/`A256GCM`, `ChaCha20/Poly1305`, `direct`, `A128KW`/`A192KW`/`A256KW`, `ECDH-ES + HKDF-256/512`, `ECDH-ES + A128KW/A192KW/A256KW` on all EC2 curves plus `X25519` and `X448`.
@@ -46,11 +46,13 @@ python -m pip install -e .
 
 ## Security Notes
 
-For ECDSA, EdDSA, RSA and ECDH, OpenSSL does the arithmetic with private keys. It
-is built to do so in constant time, which Python integers cannot.
+For ECDSA, EdDSA, RSA, ML-DSA and ECDH, OpenSSL does the arithmetic with private
+keys. It is built to do so in constant time, which Python integers cannot.
 
-ML-DSA is Python code, also as part of `ML-DSA-44-Ed25519`. Its timing has not
-been examined.
+There is one exception. `Sign1Options(deterministic=True)` makes ML-DSA signatures
+the same bytes each time, also within `ML-DSA-44-Ed25519`. `cryptography` does not
+offer that, so Python computes them, and how long that takes may depend on the
+private key. Use it for tests and not where an attacker can measure such times.
 
 EdDSA is verified with the equation without the cofactor, which RFC 8032 allows.
 A signature whose `R` or public key holds a component of small order can

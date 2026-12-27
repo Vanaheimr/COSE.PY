@@ -199,6 +199,7 @@ def sign_with(
     to_be_signed: bytes,
     key: bytes | RsaPrivateKey,
     salt: bytes | None = None,
+    deterministic: bool = False,
 ) -> bytes:
     fam = algorithm.family
     if fam is AlgorithmFamily.ECDSA:
@@ -216,12 +217,12 @@ def sign_with(
         assert algorithm.mldsa_param is not None
         if not isinstance(key, bytes):
             raise CoseError("ML-DSA requires an AKP seed!")
-        return mldsa_sign(algorithm.mldsa_param, to_be_signed, key, b"")
+        return mldsa_sign(algorithm.mldsa_param, to_be_signed, key, b"", deterministic)
     if fam is AlgorithmFamily.COMPOSITE:
         assert algorithm.composite_scheme is not None
         if not isinstance(key, bytes):
             raise CoseError("Composite algorithm requires an AKP private key!")
-        return composite_sign(algorithm.composite_scheme, to_be_signed, key, b"")
+        return composite_sign(algorithm.composite_scheme, to_be_signed, key, b"", deterministic)
     if fam is AlgorithmFamily.RSA_PSS:
         assert algorithm.hash_alg is not None
         if not isinstance(key, RsaPrivateKey):

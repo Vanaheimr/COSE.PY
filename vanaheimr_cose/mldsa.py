@@ -2,11 +2,14 @@
 # This file is part of Vanaheimr COSE <https://github.com/Vanaheimr/COSE.PY>
 # SPDX-License-Identifier: Apache-2.0
 
-"""Pure-Python Post-Quantum ML-DSA (FIPS 204 / RFC 9964) for COSE:
+"""Post-Quantum ML-DSA (FIPS 204 / RFC 9964) for COSE:
 ML-DSA-44 (-48), ML-DSA-65 (-49), and ML-DSA-87 (-50).
 
-Uses deterministic FIPS 204 signing (rnd = 0^32) for byte-identical
-cross-implementation reproducibility.
+OpenSSL signs, verifies and derives public keys, through the `cryptography`
+package. It draws fresh randomness for each signature, as FIPS 204 recommends, and
+`cryptography` cannot turn that off. The deterministic variant (rnd = 0^32) gives
+the same bytes each time and is computed here in Python. The time that takes may
+depend on the private key.
 """
 
 from __future__ import annotations
@@ -14,7 +17,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 import hashlib
-import hmac as stdlib_hmac
+
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+from cryptography.hazmat.primitives.asymmetric import mldsa
 
 from .errors import CoseError
 
@@ -85,13 +90,6 @@ class MldsaParam(Enum):
     @property
     def signature_size(self) -> int:
         return self.value.sig_len
-
-
-def _mod_pm(a: int, alpha: int) -> int:
-    r = a % alpha
-    if r > (alpha >> 1):
-        r -= alpha
-    return r
 
 
 def _ntt(poly: list[int]) -> list[int]:
@@ -234,21 +232,6 @@ def _make_hint_vec(z_vec: list[list[int]], r_vec: list[list[int]], gamma2: int) 
     return (hints, total)
 
 
-def _use_hint_vec(h_vec: list[list[int]], r_vec: list[list[int]], gamma2: int) -> list[list[int]]:
-    m = (_Q - 1) // (2 * gamma2)
-    out: list[list[int]] = []
-    for hp, rp in zip(h_vec, r_vec):
-        wp = [0] * 256
-        for i in range(256):
-            r1, r0 = _decompose(rp[i], gamma2)
-            if hp[i] == 1:
-                wp[i] = (r1 + 1) % m if r0 > 0 else (r1 - 1) % m
-            else:
-                wp[i] = r1
-        out.append(wp)
-    return out
-
-
 def _rej_ntt_poly(rho: bytes, s: int, r: int) -> list[int]:
     # FIPS 204 Algorithm 30: SHAKE128(rho || IntegerToBytes(s, 1) || IntegerToBytes(r, 1))
     xof = hashlib.shake_128(rho + bytes([s, r]))
@@ -360,16 +343,6 @@ def _pk_encode(rho: bytes, t1: list[list[int]]) -> bytes:
     return bytes(out)
 
 
-def _pk_decode(pk: bytes, spec: _MldsaSpec) -> tuple[bytes, list[list[int]]]:
-    rho = pk[:32]
-    t1: list[list[int]] = []
-    offset = 32
-    for _ in range(spec.k):
-        t1.append(_bit_unpack_unsigned(pk[offset : offset + 320], 10, 256))
-        offset += 320
-    return (rho, t1)
-
-
 def _w1_encode(w1: list[list[int]], spec: _MldsaSpec) -> bytes:
     bits = spec.w1_bits
     out = bytearray()
@@ -391,27 +364,6 @@ def _hint_bit_pack(h: list[list[int]], spec: _MldsaSpec) -> bytes:
     return bytes(y)
 
 
-def _hint_bit_unpack(y: bytes, spec: _MldsaSpec) -> list[list[int]] | None:
-    if len(y) != spec.omega + spec.k:
-        return None
-    h = [[0] * 256 for _ in range(spec.k)]
-    index = 0
-    for i in range(spec.k):
-        limit = y[spec.omega + i]
-        if limit < index or limit > spec.omega:
-            return None
-        first = index
-        while index < limit:
-            if index > first and y[index - 1] >= y[index]:
-                return None
-            h[i][y[index]] = 1
-            index += 1
-    for i in range(index, spec.omega):
-        if y[i] != 0:
-            return None
-    return h
-
-
 def _sig_encode(c_tilde: bytes, z: list[list[int]], h: list[list[int]], spec: _MldsaSpec) -> bytes:
     out = bytearray(c_tilde)
     g1 = spec.gamma1
@@ -428,22 +380,6 @@ def _sig_encode(c_tilde: bytes, z: list[list[int]], h: list[list[int]], spec: _M
         out.extend(_bit_pack_unsigned(shifted, bits))
     out.extend(_hint_bit_pack(h, spec))
     return bytes(out)
-
-
-def _sig_decode(sig: bytes, spec: _MldsaSpec) -> tuple[bytes, list[list[int]], list[list[int]] | None]:
-    c_len = spec.c_tilde_len
-    c_tilde = sig[:c_len]
-    offset = c_len
-    bits = spec.z_bits
-    poly_bytes = 32 * bits
-    g1 = spec.gamma1
-    z: list[list[int]] = []
-    for _ in range(spec.l):
-        unpacked = _bit_unpack_unsigned(sig[offset : offset + poly_bytes], bits, 256)
-        z.append([(g1 - u) % _Q for u in unpacked])
-        offset += poly_bytes
-    h = _hint_bit_unpack(sig[offset:], spec)
-    return (c_tilde, z, h)
 
 
 def _keygen_internal(
@@ -471,27 +407,83 @@ def _keygen_internal(
 
 
 def _domain_prefix(message: bytes, context: bytes) -> bytes:
+    return b"\x00" + bytes([len(context)]) + context + message
+
+
+_OPENSSL_PRIVATE_KEYS: dict[
+    MldsaParam,
+    type[mldsa.MLDSA44PrivateKey] | type[mldsa.MLDSA65PrivateKey] | type[mldsa.MLDSA87PrivateKey],
+] = {
+    MldsaParam.ML_DSA_44: mldsa.MLDSA44PrivateKey,
+    MldsaParam.ML_DSA_65: mldsa.MLDSA65PrivateKey,
+    MldsaParam.ML_DSA_87: mldsa.MLDSA87PrivateKey,
+}
+
+_OPENSSL_PUBLIC_KEYS: dict[
+    MldsaParam,
+    type[mldsa.MLDSA44PublicKey] | type[mldsa.MLDSA65PublicKey] | type[mldsa.MLDSA87PublicKey],
+] = {
+    MldsaParam.ML_DSA_44: mldsa.MLDSA44PublicKey,
+    MldsaParam.ML_DSA_65: mldsa.MLDSA65PublicKey,
+    MldsaParam.ML_DSA_87: mldsa.MLDSA87PublicKey,
+}
+
+
+def _check_seed(seed: bytes) -> None:
+    if len(seed) != MLDSA_SEED_SIZE:
+        raise CoseError(
+            f"An ML-DSA private key seed must be {MLDSA_SEED_SIZE} bytes, got {len(seed)}!"
+        )
+
+
+def _check_context(context: bytes) -> None:
     if len(context) > 255:
         raise CoseError(f"ML-DSA context may be at most 255 bytes, got {len(context)}!")
-    return b"\x00" + bytes([len(context)]) + context + message
+
+
+def _unsupported(param: MldsaParam, error: UnsupportedAlgorithm) -> CoseError:
+    return CoseError(
+        f"The OpenSSL behind the 'cryptography' package does not support '{param.param_name}': {error}"
+    )
+
+
+def _private_key(
+    param: MldsaParam, seed: bytes
+) -> mldsa.MLDSA44PrivateKey | mldsa.MLDSA65PrivateKey | mldsa.MLDSA87PrivateKey:
+    _check_seed(seed)
+    try:
+        return _OPENSSL_PRIVATE_KEYS[param].from_seed_bytes(seed)
+    except UnsupportedAlgorithm as error:
+        raise _unsupported(param, error) from error
 
 
 def mldsa_public_key_for(param: MldsaParam, seed: bytes) -> bytes:
     """Derive ML-DSA public key bytes from a 32-byte seed."""
-    if len(seed) != MLDSA_SEED_SIZE:
-        raise CoseError(
-            f"An ML-DSA private key seed must be {MLDSA_SEED_SIZE} bytes, got {len(seed)}!"
-        )
-    pk, *_ = _keygen_internal(param.spec, seed)
-    return pk
+    return _private_key(param, seed).public_key().public_bytes_raw()
 
 
-def mldsa_sign(param: MldsaParam, message: bytes, seed: bytes, context: bytes = b"") -> bytes:
-    """Deterministic FIPS 204 ML-DSA signing (rnd = 0^32) with optional context."""
-    if len(seed) != MLDSA_SEED_SIZE:
-        raise CoseError(
-            f"An ML-DSA private key seed must be {MLDSA_SEED_SIZE} bytes, got {len(seed)}!"
-        )
+def mldsa_sign(
+    param: MldsaParam,
+    message: bytes,
+    seed: bytes,
+    context: bytes = b"",
+    deterministic: bool = False,
+) -> bytes:
+    """Sign with FIPS 204 ML-DSA and an optional context.
+
+    With `deterministic`, the same input gives the same signature. Python computes
+    it, and how long that takes may depend on the private key.
+    """
+    _check_context(context)
+    if deterministic:
+        return _sign_deterministically(param, message, seed, context)
+    return _private_key(param, seed).sign(message, context)
+
+
+def _sign_deterministically(
+    param: MldsaParam, message: bytes, seed: bytes, context: bytes
+) -> bytes:
+    _check_seed(seed)
     spec = param.spec
     m_prime = _domain_prefix(message, context)
     _pk, _rho, key_k, tr, a_hat, s1_hat, s2_hat, t0_hat = _keygen_internal(spec, seed)
@@ -544,36 +536,19 @@ def mldsa_verify(
     context: bytes = b"",
 ) -> bool:
     """Verify a FIPS 204 ML-DSA signature with optional context."""
-    spec = param.spec
-    if len(signature) != spec.sig_len:
+    if len(signature) != param.signature_size:
         raise CoseError(
-            f"An {spec.name} signature must be {spec.sig_len} bytes wide, but was {len(signature)} bytes wide!"
+            f"An {param.param_name} signature must be {param.signature_size} bytes wide, but was {len(signature)} bytes wide!"
         )
-    if len(public_key) != spec.pk_len:
+    if len(public_key) != param.public_key_size:
         raise CoseError(
-            f"An {spec.name} public key must be {spec.pk_len} bytes wide, but was {len(public_key)} bytes wide!"
+            f"An {param.param_name} public key must be {param.public_key_size} bytes wide, but was {len(public_key)} bytes wide!"
         )
-    m_prime = _domain_prefix(message, context)
-    rho, t1 = _pk_decode(public_key, spec)
-    c_tilde, z, h = _sig_decode(signature, spec)
-    if h is None:
+    _check_context(context)
+    try:
+        _OPENSSL_PUBLIC_KEYS[param].from_public_bytes(public_key).verify(signature, message, context)
+    except InvalidSignature:
         return False
-    if _inf_norm_vec(z) >= spec.gamma1 - spec.beta:
-        return False
-
-    a_hat = _expand_a(rho, spec.k, spec.l)
-    tr = hashlib.shake_256(public_key).digest(64)
-    mu = hashlib.shake_256(tr + m_prime).digest(64)
-    c = _sample_in_ball(c_tilde, spec.tau)
-    c_hat = _ntt(c)
-
-    z_hat = [_ntt(p) for p in z]
-    az_hat = _mat_vec_mul_ntt(a_hat, z_hat)
-    t1_shifted_hat = [_ntt([(val << _D) % _Q for val in poly]) for poly in t1]
-    w_approx = [
-        _ntt_inv(_poly_sub(az_hat[i], _poly_mul_ntt(c_hat, t1_shifted_hat[i])))
-        for i in range(spec.k)
-    ]
-    w1_prime = _use_hint_vec(h, w_approx, spec.gamma2)
-    c_tilde_prime = hashlib.shake_256(mu + _w1_encode(w1_prime, spec)).digest(spec.c_tilde_len)
-    return stdlib_hmac.compare_digest(c_tilde, c_tilde_prime)
+    except UnsupportedAlgorithm as error:
+        raise _unsupported(param, error) from error
+    return True

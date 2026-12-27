@@ -59,6 +59,10 @@ class Sign1Options:
 
     `key_identifier`: omit (default `_UNSET`) to inherit from key; pass `None` to suppress `kid`;
     pass `bytes` to set an explicit `kid`.
+
+    `deterministic`: make ML-DSA signatures, also within a composite, the same bytes each
+    time. Python computes them, and how long that takes may depend on the private key. All
+    other algorithms give the same bytes each time anyway, RSASSA-PSS with an unchanged `salt`.
     """
 
     key_identifier: Any = _UNSET
@@ -67,6 +71,7 @@ class Sign1Options:
     tagged: bool = True
     canonicalize_payload: bool = True
     salt: bytes | None = None
+    deterministic: bool = False
 
     def resolve_kid(self, key: CoseKey) -> bytes | None:
         if self.key_identifier is _UNSET:
@@ -319,7 +324,7 @@ class CoseSign1:
             )
         signing_mat = key.check_signing_key(alg)
         tbs = cls.to_be_signed_bytes(protected_bytes, signed_payload, options.external_aad)
-        sig = sign_with(alg, key.curve, tbs, signing_mat, options.salt)
+        sig = sign_with(alg, key.curve, tbs, signing_mat, options.salt, options.deterministic)
         return cls.create(
             protected_bytes,
             unprotected_header,
@@ -483,7 +488,7 @@ class CoseSign1:
             self.signature,
             options.external_aad,
         )
-        sig = sign_with(alg, key.curve, tbs, signing_mat, options.salt)
+        sig = sign_with(alg, key.curve, tbs, signing_mat, options.salt, options.deterministic)
         added = CoseSignature.create(
             protected_bytes,
             CoseHeaders.create(key_identifier=kid) if kid is not None else CoseHeaders.empty(),

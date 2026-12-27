@@ -86,7 +86,7 @@ def _signature_over(
     tbs = CoseSign.to_be_signed_bytes(
         body_protected, protected_bytes, payload, options.external_aad
     )
-    sig = sign_with(alg, key.curve, tbs, signing_mat, options.salt)
+    sig = sign_with(alg, key.curve, tbs, signing_mat, options.salt, options.deterministic)
     return CoseSignature.create(
         protected_bytes,
         CoseHeaders.create(key_identifier=kid) if kid is not None else CoseHeaders.empty(),

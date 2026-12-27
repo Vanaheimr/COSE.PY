@@ -15,6 +15,11 @@
   as before. A key whose CRT values are wrong but whose `d` is right now signs
   correctly instead of raising `CoseError`. A key with a `d` that is not smaller
   than the modulus is refused, and so is a multi-prime key with a wrong `d`.
+- **Changed.** ML-DSA and `ML-DSA-44-Ed25519` now use OpenSSL to sign, to verify
+  and to derive public keys. Signing the same content twice gives two different
+  signatures, as FIPS 204 recommends. Set the new `Sign1Options.deterministic` for
+  the same bytes as before. Python still computes those. Verification accepts and
+  refuses the same signatures.
 - **Dependency.** `cryptography` 51.0 or newer is required, up from 41.0. It is
   the first release with `brainpoolP320r1`.
 - `ecdsa_sign` and `ecdsa_verify` refuse a hash that is not 32, 48 or 64 bytes
