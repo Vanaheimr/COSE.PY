@@ -10,6 +10,11 @@
   for the same reason. Signatures are the same bytes as before, and
   verification accepts and refuses the same signatures. Ed448 is still verified
   in Python, because OpenSSL accepts Ed448 signatures that this library refuses.
+- **Security.** RSA signatures are now computed with OpenSSL, for the same
+  reason, also for keys with more than two primes. Signatures are the same bytes
+  as before. A key whose CRT values are wrong but whose `d` is right now signs
+  correctly instead of raising `CoseError`. A key with a `d` that is not smaller
+  than the modulus is refused, and so is a multi-prime key with a wrong `d`.
 - **Dependency.** `cryptography` 51.0 or newer is required, up from 41.0. It is
   the first release with `brainpoolP320r1`.
 - `ecdsa_sign` and `ecdsa_verify` refuse a hash that is not 32, 48 or 64 bytes

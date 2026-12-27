@@ -4,13 +4,21 @@
 
 """RSA signatures for COSE (RFC 8230 / RFC 8812):
 RSASSA-PSS (PS256/384/512) and RSASSA-PKCS1-v1_5 (RS256/384/512),
-including two-prime and multi-prime CRT with Boneh-DeMillo-Lipton self-verification.
+with keys of two or more primes. Every signature is verified before it is returned.
+
+OpenSSL does the arithmetic with the private key, through the `cryptography`
+package. It is built to do so in constant time, which Python integers cannot.
+Verification needs no secret and stays in Python.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.asymmetric.utils import NoDigestInfo
 
 from .errors import CoseError
 from .hash import DigestAlgorithm, digest, tags_equal
@@ -56,6 +64,12 @@ class RsaPrivateKey:
         return RsaPublicKey(self.n, self.e)
 
 
+_HASHES: dict[DigestAlgorithm, hashes.HashAlgorithm] = {
+    DigestAlgorithm.SHA256: hashes.SHA256(),
+    DigestAlgorithm.SHA384: hashes.SHA384(),
+    DigestAlgorithm.SHA512: hashes.SHA512(),
+}
+
 _DIGEST_INFO_PREFIX: dict[DigestAlgorithm, bytes] = {
     DigestAlgorithm.SHA256: bytes([
         0x30, 0x31, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04,
@@ -81,6 +95,15 @@ def _modulus_of(n_bytes: bytes) -> tuple[int, int, int]:
         )
     octets = (bits + 7) // 8
     return (n, bits, octets)
+
+
+def _public_exponent_of(e_bytes: bytes, n: int) -> int:
+    e = int.from_bytes(e_bytes, "big")
+    if e <= 1 or e >= n:
+        raise CoseError(
+            "The public exponent of this RSA key must be greater than 1 and smaller than the modulus!"
+        )
+    return e
 
 
 def _i2osp(value: int, length: int) -> bytes | None:
@@ -162,38 +185,97 @@ def _pss_verify(
     return tags_equal(h_prime, h)
 
 
-def _crt_exponentiate(key: RsaPrivateKey, m: int, n: int) -> int:
-    p = int.from_bytes(key.p, "big")
-    q = int.from_bytes(key.q, "big")
-    dp = int.from_bytes(key.dp, "big")
-    dq = int.from_bytes(key.dq, "big")
-    q_inv = int.from_bytes(key.q_inv, "big")
-    if p == 0 or q == 0:
+def _openssl_key(key: RsaPrivateKey, n: int) -> rsa.RSAPrivateKey:
+    """Hand the key to OpenSSL.
+
+    `cryptography` takes two factors. A key with more primes is passed as its last
+    prime r and the product of all the others. The Chinese remainder theorem needs
+    coprime factors, not prime ones, and the key already holds the values that
+    belong to this split: d_i is d mod (r - 1), and t_i is the inverse of that
+    product mod r. For the product, d itself is the exponent.
+
+    The validation of `cryptography` is skipped. It refuses such a split, and its
+    primality tests take about a hundred times as long as a signature. OpenSSL
+    checks each result with the public exponent, and so does `rsa_sign`.
+    """
+    primes = [int.from_bytes(f, "big") for f in (key.p, key.q, *(o.r for o in key.other))]
+    if primes[0] == 0 or primes[1] == 0:
         raise CoseError("RSA prime factors must be non-zero!")
-    product = p * q
-    for other in key.other:
-        r = int.from_bytes(other.r, "big")
-        if r == 0:
-            raise CoseError("Multi-prime RSA factor must be non-zero!")
-        product *= r
-    if product != n:
+    if 0 in primes:
+        raise CoseError("Multi-prime RSA factor must be non-zero!")
+    others = 1
+    for prime in primes[:-1]:
+        others *= prime
+    if others * primes[-1] != n:
         raise CoseError(
             "The prime factors of this RSA private key do not multiply to its modulus!"
         )
-    m1 = pow(m % p, dp, p)
-    m2 = pow(m % q, dq, q)
-    h = ((m1 - m2) * q_inv) % p
-    s = m2 + q * h
-    r_prod = p
-    for idx, other in enumerate(key.other):
-        ri = int.from_bytes(other.r, "big")
-        di = int.from_bytes(other.d, "big")
-        ti = int.from_bytes(other.t, "big")
-        mi = pow(m % ri, di, ri)
-        r_prod *= q if idx == 0 else int.from_bytes(key.other[idx - 1].r, "big")
-        hi = ((mi - s) * ti) % ri
-        s += r_prod * hi
-    return s
+    d = int.from_bytes(key.d, "big")
+    if key.other:
+        last = key.other[-1]
+        p, q = primes[-1], others
+        dp, dq = int.from_bytes(last.d, "big"), d
+        q_inv = int.from_bytes(last.t, "big")
+    else:
+        p, q = primes
+        dp, dq = int.from_bytes(key.dp, "big"), int.from_bytes(key.dq, "big")
+        q_inv = int.from_bytes(key.q_inv, "big")
+    public = rsa.RSAPublicNumbers(_public_exponent_of(key.e, n), n)
+    try:
+        return rsa.RSAPrivateNumbers(p, q, d, dp, dq, q_inv, public).private_key(
+            unsafe_skip_rsa_key_validation=True
+        )
+    except ValueError as error:
+        raise CoseError(f"OpenSSL refuses this RSA private key: {error}") from error
+
+
+def _as_quotient(m: int, n: int, low: int, width: int) -> tuple[int, int]:
+    """Find x and y in [low, low + width) with x = m * y mod n.
+
+    The pairs (u, v) with u = m * v mod n form a lattice. Euclid's algorithm on n
+    and m walks through its bases: every remainder u comes with a v, and two
+    neighbours always span the whole lattice. It stops as soon as both are short
+    against `width`, after some 50 steps. Then the lattice point next to the centre
+    of the square lies inside it.
+    """
+    (a0, a1), (b0, b1) = (n, 0), (m, 1)
+    while b0 and a0 + b0 >= width // 4:
+        k = a0 // b0
+        a0, a1, b0, b1 = b0, b1, a0 - k * b0, a1 - k * b1
+    centre = low + width // 2
+    det = a0 * b1 - a1 * b0
+    i = centre * (b1 - b0) // det
+    j = centre * (a0 - a1) // det
+    x, y = i * a0 + j * b0, i * a1 + j * b1
+    if not (low <= x < low + width and low <= y < low + width):
+        raise CoseError("This RSASSA-PSS signature cannot be computed!")
+    return x, y
+
+
+def _raw_private_operation(key: rsa.RSAPrivateKey, m: int, n: int, octets: int) -> int:
+    """Compute m^d mod n for an encoded message m.
+
+    `cryptography` offers no RSA operation without padding, and its RSASSA-PSS
+    draws the salt itself, so a given salt is out of reach. What it does sign as it
+    stands is a block 00 01 FF..FF 00 || D with any D of up to `octets - 11` bytes.
+    So m is written as x / y mod n where both x and y are such blocks, and
+    m^d = x^d / y^d. The values computed here depend on the message and the
+    modulus. Only OpenSSL works with the private key.
+    """
+    size = octets - 11
+    low = int.from_bytes(b"\x00\x01" + b"\xff" * 8 + b"\x00", "big") << (8 * size)
+    x, y = _as_quotient(m, n, low, 1 << (8 * size))
+    try:
+        x_signed, y_signed = (
+            int.from_bytes(
+                key.sign((block - low).to_bytes(size, "big"), padding.PKCS1v15(), NoDigestInfo()),
+                "big",
+            )
+            for block in (x, y)
+        )
+        return x_signed * pow(y_signed, -1, n) % n
+    except ValueError as error:
+        raise CoseError(f"OpenSSL cannot sign with this RSA private key: {error}") from error
 
 
 def rsa_sign(
@@ -210,16 +292,17 @@ def rsa_sign(
         raise CoseError(
             f"The salt of an RSASSA-PSS signature with {alg.value} must be {h_len} bytes long [RFC 8230, Section 2], but a {len(salt)}-byte salt was given!"
         )
+    private_key = _openssl_key(key, n)
     if scheme is RsaScheme.PKCS1:
-        em = _pkcs1_encode(alg, message, octets)
+        try:
+            sig = private_key.sign(message, padding.PKCS1v15(), _HASHES[alg])
+        except ValueError as error:
+            raise CoseError(f"OpenSSL cannot sign with this RSA private key: {error}") from error
     else:
         actual_salt = salt if salt is not None else (b"\x00" * h_len)
         em = _pss_encode(alg, message, actual_salt, bits - 1)
-    m = int.from_bytes(em, "big")
-    s = _crt_exponentiate(key, m, n)
-    sig = _i2osp(s, octets)
-    if sig is None:
-        raise CoseError("This RSA signature came out wider than its own modulus!")
+        m = int.from_bytes(em, "big")
+        sig = _raw_private_operation(private_key, m, n, octets).to_bytes(octets, "big")
     if not rsa_verify(alg, scheme, key.public_key(), message, sig):
         raise CoseError("This RSA signature does not verify under its own public key!")
     return sig
@@ -233,11 +316,7 @@ def rsa_verify(
     signature: bytes,
 ) -> bool:
     n, bits, octets = _modulus_of(key.n)
-    e = int.from_bytes(key.e, "big")
-    if e <= 1 or e >= n:
-        raise CoseError(
-            "The public exponent of this RSA key must be greater than 1 and smaller than the modulus!"
-        )
+    e = _public_exponent_of(key.e, n)
     if len(signature) != octets:
         return False
     s = int.from_bytes(signature, "big")

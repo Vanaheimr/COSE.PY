@@ -28,7 +28,7 @@ Python implementation of **CBOR Object Signing and Encryption**
 - **EdDSA (strict RFC 8032)**: `EdDSA`, `Ed25519`, `Ed448`. Signing uses OpenSSL too. See the [security notes](#security-notes) for verification.
 - **Post-Quantum ML-DSA (FIPS 204 / RFC 9964)**: `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`.
 - **Hybrid Post-Quantum Composite (RFC 10073)**: `ML-DSA-44-Ed25519`.
-- **RSA (RFC 8230 / 8812, 2-prime & multi-prime CRT)**: `PS256`/`384`/`512`, `RS256`/`384`/`512`.
+- **RSA (RFC 8230 / 8812, 2-prime & multi-prime CRT)**: `PS256`/`384`/`512`, `RS256`/`384`/`512`. Signing uses OpenSSL.
 - **HMAC, AEAD, Key Wrap & ECDH-ES**: `HMAC 256/64`, `HMAC 256/256`, `HMAC 384/384`, `HMAC 512/512`, `A128GCM`/`A192GCM`/`A256GCM`, `ChaCha20/Poly1305`, `direct`, `A128KW`/`A192KW`/`A256KW`, `ECDH-ES + HKDF-256/512`, `ECDH-ES + A128KW/A192KW/A256KW` on all EC2 curves plus `X25519` and `X448`.
 - **Strict ASN.1 DER & X.509 (RFC 5280 / RFC 9360)**: `x5chain`, `x5t`, full path validation including Brainpool, EdDSA, ML-DSA, and composite certificates.
 
@@ -46,14 +46,11 @@ python -m pip install -e .
 
 ## Security Notes
 
-RSA signatures are computed in Python, and Python integers do not work in
-constant time. How long a signature takes depends on the private key, so someone
-who can measure many of them might learn it. Do not use RSA keys for signing
-where an attacker can measure such times.
+For ECDSA, EdDSA, RSA and ECDH, OpenSSL does the arithmetic with private keys. It
+is built to do so in constant time, which Python integers cannot.
 
-ML-DSA is Python code as well, also as part of `ML-DSA-44-Ed25519`. Its timing
-has not been examined. For ECDSA, EdDSA and ECDH, OpenSSL does the arithmetic
-with private keys.
+ML-DSA is Python code, also as part of `ML-DSA-44-Ed25519`. Its timing has not
+been examined.
 
 EdDSA is verified with the equation without the cofactor, which RFC 8032 allows.
 A signature whose `R` or public key holds a component of small order can
