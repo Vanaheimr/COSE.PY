@@ -25,7 +25,7 @@ Python implementation of **CBOR Object Signing and Encryption**
 
 - **COSE Envelopes**: `CoseSign1` (+ RFC 9338 v2 & RFC 8152 v1 countersignatures), `CoseSign` / `CoseSignature`, `CoseMac0`, `CoseMac`, `CoseEncrypt0`, `CoseEncrypt`, `CoseRecipient`, `CoseKey` (+ RFC 9679 thumbprints).
 - **ECDSA (RFC 6979 deterministic, `lowS=False`)**: `ES256`/`384`/`512`, `ES256K`, `ESP256`/`384`/`512`, `ESB256`/`320`/`384`/`512` across all 8 COSE EC2 curves (`P-256`, `P-384`, `P-521`, `secp256k1`, `brainpoolP256r1`, `brainpoolP320r1`, `brainpoolP384r1`, `brainpoolP512r1`). OpenSSL computes them, through `cryptography`, and is built to handle private keys in constant time.
-- **EdDSA (strict RFC 8032)**: `EdDSA`, `Ed25519`, `Ed448`. Signing uses OpenSSL too.
+- **EdDSA (strict RFC 8032)**: `EdDSA`, `Ed25519`, `Ed448`. Signing uses OpenSSL too. See the [security notes](#security-notes) for verification.
 - **Post-Quantum ML-DSA (FIPS 204 / RFC 9964)**: `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`.
 - **Hybrid Post-Quantum Composite (RFC 10073)**: `ML-DSA-44-Ed25519`.
 - **RSA (RFC 8230 / 8812, 2-prime & multi-prime CRT)**: `PS256`/`384`/`512`, `RS256`/`384`/`512`.
@@ -43,6 +43,22 @@ git clone https://github.com/Vanaheimr/COSE.PY.git
 cd COSE.PY
 python -m pip install -e .
 ```
+
+## Security Notes
+
+RSA signatures are computed in Python, and Python integers do not work in
+constant time. How long a signature takes depends on the private key, so someone
+who can measure many of them might learn it. Do not use RSA keys for signing
+where an attacker can measure such times.
+
+ML-DSA is Python code as well, also as part of `ML-DSA-44-Ed25519`. Its timing
+has not been examined. For ECDSA, EdDSA and ECDH, OpenSSL does the arithmetic
+with private keys.
+
+EdDSA is verified with the equation without the cofactor, which RFC 8032 allows.
+A signature whose `R` or public key holds a component of small order can
+therefore be refused here and accepted by a library that uses the cofactor. Only
+the owner of the key can make such a signature.
 
 ## Usage Examples
 
