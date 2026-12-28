@@ -416,6 +416,9 @@ def _parse_key_usage(value: Asn1Node, what: str) -> tuple[bool, ...]:
     outer = der_contents(value, where)
     unused, raw = der_bit_string_raw(outer.read_tag(DerTag.BIT_STRING), where)
     outer.expect_end()
+    # X.690 §11.2.2: a BIT STRING with a NamedBitList must omit trailing zero bits.
+    if raw and (raw[-1] & (1 << unused)) == 0:
+        raise CoseError(f"{where}: a named DER BIT STRING must omit trailing zero bits")
     total_bits = len(raw) * 8 - unused
     return tuple((raw[idx >> 3] & (0x80 >> (idx & 7))) != 0 for idx in range(total_bits))
 

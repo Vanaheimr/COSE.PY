@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- A certificate whose `keyUsage` named BIT STRING contains trailing zero bits
+  (such as `03 02 06 80` or `03 03 00 80 00`) is refused, as X.690 section
+  11.2.2 requires.
 - **Security.** ECDSA and ECDH on the EC2 curves now use OpenSSL through
   `cryptography`. The pure-Python arithmetic took longer or shorter depending
   on the private key and the nonce, which could reveal the key to someone who

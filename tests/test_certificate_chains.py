@@ -379,6 +379,42 @@ class TestSignerChains(unittest.TestCase):
             )
             self.assertEqual(expected, result.verified)
 
+    def test_refuses_key_usage_with_trailing_zero_bits(self) -> None:
+        from vanaheimr_cose import CoseError
+
+        needle = bytes.fromhex(
+            "A320301E300C0603551D130101FF04023000300E0603551D0F0101FF040403020780"
+        )
+        base = EDWARDS_METER.encoded
+        pos = base.index(needle)
+
+        def with_key_usage(bit_string_hex: str) -> bytes:
+            replacement = bytes.fromhex(bit_string_hex)
+            delta = len(replacement) - 4
+            ext_block = bytes.fromhex(
+                f"A3{0x20 + delta:02X}"
+                f"30{0x1E + delta:02X}"
+                "300C0603551D130101FF04023000"
+                f"30{0x0E + delta:02X}"
+                "0603551D0F0101FF"
+                f"04{0x04 + delta:02X}"
+                f"{bit_string_hex}"
+            )
+            out = bytearray(base[:pos] + ext_block + base[pos + len(needle) :])
+            outer_len = ((out[2] << 8) | out[3]) + delta
+            out[2] = (outer_len >> 8) & 0xFF
+            out[3] = outer_len & 0xFF
+            out[6] = (out[6] + delta) & 0xFF
+            return bytes(out)
+
+        for valid in ("03020780", "03020284", "0303078080", "030100"):
+            X509Certificate.parse(with_key_usage(valid))
+
+        for bad in ("03020680", "03020080", "0303008000", "0303078000", "03020700", "03020000"):
+            with self.subTest(bit_string=bad):
+                with self.assertRaisesRegex(CoseError, "trailing zero bits"):
+                    X509Certificate.parse(with_key_usage(bad))
+
 
 if __name__ == "__main__":
     unittest.main()
