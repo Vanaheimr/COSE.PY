@@ -1,4 +1,4 @@
-# Vanaheimr COSE (Python)
+# CBOR Object Signing and Encryption (COSE) for Python
 
 [![CI](https://github.com/Vanaheimr/COSE.PY/actions/workflows/ci.yml/badge.svg)](https://github.com/Vanaheimr/COSE.PY/actions/workflows/ci.yml)
 [![Nightly](https://github.com/Vanaheimr/COSE.PY/actions/workflows/nightly.yml/badge.svg)](https://github.com/Vanaheimr/COSE.PY/actions/workflows/nightly.yml)
