@@ -44,6 +44,10 @@ cd COSE.PY
 python -m pip install -e .
 ```
 
+The wheel includes a private copy of the [shared CBOR core](https://github.com/Vanaheimr/MetrologicalCBOR.PY/blob/master/metrological_cbor/_cbor_core.py).
+COSE accepts indefinite lengths, keeps map entry order and retains the original
+protected bytes. Installing the measurement package is optional.
+
 ## Security Notes
 
 For ECDSA, EdDSA, RSA, ML-DSA and ECDH, OpenSSL does the arithmetic with private

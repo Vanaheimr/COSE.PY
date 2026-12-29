@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Share the private RFC 8949 reader and writer with MetrologicalCBOR.PY. The wheel
+  bundles the core and retains the COSE map, header and indefinite-length rules.
+  Invalid negative tag numbers and out-of-range simple values raise `CoseError`.
+
 - A certificate whose `keyUsage` named BIT STRING contains trailing zero bits
   (such as `03 02 06 80` or `03 03 00 80 00`) is refused, as X.690 section
   11.2.2 requires.

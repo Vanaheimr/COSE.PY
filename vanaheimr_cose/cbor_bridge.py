@@ -14,10 +14,9 @@ Provides two CBOR modes:
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
-import math
-import struct
 from typing import Any
 
+from . import _cbor_core as core
 from .errors import CoseError
 
 
@@ -129,147 +128,48 @@ def cbor_type_name(value: Any) -> str:
     return type(value).__name__
 
 
-def _write_head(major: int, arg: int, out: bytearray) -> None:
-    prefix = major << 5
-    if arg < 24:
-        out.append(prefix | arg)
-    elif arg < 0x100:
-        out.append(prefix | 24)
-        out.append(arg)
-    elif arg < 0x10000:
-        out.append(prefix | 25)
-        out.extend(arg.to_bytes(2, "big"))
-    elif arg < 0x100000000:
-        out.append(prefix | 26)
-        out.extend(arg.to_bytes(4, "big"))
-    elif arg < (1 << 64):
-        out.append(prefix | 27)
-        out.extend(arg.to_bytes(8, "big"))
-    else:
-        raise CoseError("CBOR argument exceeds uint64!")
+class _Encoder(core.Encoder):
+    tag_type = CborTag
+    reject_duplicate_keys = True
 
-
-def _encode_float(value: float, out: bytearray) -> None:
-    if math.isnan(value):
-        out.extend(b"\xf9\x7e\x00")
-        return
-    # Preserve -0.0 sign bit while picking shortest lossless IEEE-754 width.
-    is_neg = math.copysign(1.0, value) < 0.0
-    for marker, fmt in ((0xF9, ">e"), (0xFA, ">f"), (0xFB, ">d")):
-        try:
-            raw = struct.pack(fmt, value)
-        except OverflowError:
-            continue
-        unpacked = struct.unpack(fmt, raw)[0]
-        if unpacked == value and (math.copysign(1.0, unpacked) < 0.0) == is_neg:
-            out.append(marker)
-            out.extend(raw)
-            return
-    out.append(0xFB)
-    out.extend(struct.pack(">d", value))
-
-
-def _encode_into(value: Any, out: bytearray, deterministic: bool) -> None:
-    if value is None:
-        out.append(0xF6)
-        return
-    if value is CborUndefined:
-        out.append(0xF7)
-        return
-    if type(value) is bool:
-        out.append(0xF5 if value else 0xF4)
-        return
-    if type(value) is int:
-        if value >= 0:
-            if value < (1 << 64):
-                _write_head(0, value, out)
-                return
-            size = (value.bit_length() + 7) // 8
-            _write_head(6, 2, out)
-            _write_head(2, size, out)
-            out.extend(value.to_bytes(size, "big"))
-            return
-        mag = -1 - value
-        if mag < (1 << 64):
-            _write_head(1, mag, out)
-            return
-        size = (mag.bit_length() + 7) // 8
-        _write_head(6, 3, out)
-        _write_head(2, size, out)
-        out.extend(mag.to_bytes(size, "big"))
-        return
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        raw = bytes(value)
-        _write_head(2, len(raw), out)
-        out.extend(raw)
-        return
-    if isinstance(value, str):
-        try:
-            raw = value.encode("utf-8")
-        except UnicodeEncodeError as exc:
-            raise CoseError(f"Invalid UTF-8 string: {exc}") from exc
-        _write_head(3, len(raw), out)
-        out.extend(raw)
-        return
-    if isinstance(value, (list, tuple)):
-        _write_head(4, len(value), out)
-        for item in value:
-            _encode_into(item, out, deterministic)
-        return
-    if isinstance(value, CborMap):
-        entries = value.entries
-    elif isinstance(value, dict):
-        entries = tuple(value.items())
-    elif isinstance(value, CborTag):
-        _write_head(6, value.number, out)
-        _encode_into(value.value, out, deterministic)
-        return
-    elif isinstance(value, CborSimple):
-        if value.value < 24:
-            out.append(0xE0 | value.value)
+    def write_extra(self, value: Any, out: bytearray, deterministic: bool) -> None:
+        if value is CborUndefined:
+            out.append(0xF7)
+        elif isinstance(value, CborSimple):
+            if type(value.value) is not int or not 0 <= value.value <= 255:
+                raise CoseError("Invalid CBOR simple value!")
+            if value.value < 24:
+                out.append(0xE0 | value.value)
+            else:
+                out.extend((0xF8, value.value))
+        elif isinstance(value, (bytearray, memoryview)):
+            self.write(bytes(value), out, deterministic)
+        elif isinstance(value, tuple):
+            self.write(list(value), out, deterministic)
+        elif isinstance(value, CborMap):
+            self.write_map(value.entries, len(value.entries), out, deterministic)
         else:
-            out.append(0xF8)
-            out.append(value.value)
-        return
-    elif isinstance(value, float):
-        _encode_float(value, out)
-        return
-    else:
-        raise CoseError(f"Unsupported CBOR value type '{type(value).__name__}'!")
+            raise CoseError(f"Unsupported CBOR value type '{type(value).__name__}'!")
 
-    _write_head(5, len(entries), out)
-    if deterministic:
-        encoded_pairs: list[tuple[bytes, bytes]] = []
-        seen_keys: set[bytes] = set()
-        for k, v in entries:
-            kb = encode_deterministic(k)
-            if kb in seen_keys:
-                raise CoseError("Duplicate key in deterministic CBOR map!")
-            seen_keys.add(kb)
-            vb = encode_deterministic(v)
-            encoded_pairs.append((kb, vb))
-        encoded_pairs.sort(key=lambda pair: pair[0])
-        for kb, vb in encoded_pairs:
-            out.extend(kb)
-            out.extend(vb)
-    else:
-        for k, v in entries:
-            _encode_into(k, out, False)
-            _encode_into(v, out, False)
+
+_encoder = _Encoder()
+
+
+def _encode(value: Any, deterministic: bool) -> bytes:
+    try:
+        return _encoder.encode(value, deterministic)
+    except core.WireError as exc:
+        raise CoseError(str(exc)) from exc
 
 
 def encode_preserve(value: Any) -> bytes:
     """Encode a CBOR value preserving map entry order (used for COSE envelopes and headers)."""
-    out = bytearray()
-    _encode_into(value, out, deterministic=False)
-    return bytes(out)
+    return _encode(value, False)
 
 
 def encode_deterministic(value: Any) -> bytes:
     """Encode a CBOR value using RFC 8949 Core Deterministic Encoding."""
-    out = bytearray()
-    _encode_into(value, out, deterministic=True)
-    return bytes(out)
+    return _encode(value, True)
 
 
 def check_cbor_limits(value: Any, limits: CoseParseLimits) -> None:
@@ -322,189 +222,63 @@ def check_cbor_limits(value: Any, limits: CoseParseLimits) -> None:
     check_size(len(encode_preserve(value)))
 
 
-class _LenientDecoder:
-    def __init__(self, data: bytes, limits: CoseParseLimits) -> None:
-        self.data = data
-        self.length = len(data)
-        self.pos = 0
-        self.limits = limits
-        self.items = 0
+class _LenientDecoder(core.Reader):
+    tag_type = CborTag
+    preferred_heads = False
+    allow_indefinite = True
 
-    def next_byte(self) -> int:
-        if self.pos >= self.length:
-            raise CoseError("Unexpected end of CBOR input!")
-        b = self.data[self.pos]
-        self.pos += 1
-        return b
+    def read_map(self, count: int, depth: int, start: int) -> CborMap:
+        return CborMap(tuple((self.item(depth), self.item(depth)) for _ in range(count)))
 
-    def read_slice(self, count: int) -> bytes:
-        end = self.pos + count
-        if count < 0 or end > self.length:
-            raise CoseError("Unexpected end of CBOR input!")
-        s = self.data[self.pos:end]
-        self.pos = end
-        return s
-
-    def read_arg(self, ai: int) -> int:
-        if ai < 24:
-            return ai
-        if ai == 24:
-            return self.next_byte()
-        if ai == 25:
-            return int.from_bytes(self.read_slice(2), "big")
-        if ai == 26:
-            return int.from_bytes(self.read_slice(4), "big")
-        if ai == 27:
-            return int.from_bytes(self.read_slice(8), "big")
-        raise CoseError(f"Invalid CBOR additional info {ai}!")
-
-    def count_item(self) -> None:
-        self.items += 1
-        if self.items > self.limits.max_items:
-            raise CoseError(
-                f"COSE item count limit exceeded (maximum {self.limits.max_items})!"
-            )
-
-    def read_chunk(self, major: int, previous: int) -> bytes:
-        self.count_item()
-        initial = self.next_byte()
-        if initial >> 5 != major or initial & 31 == 31:
-            raise CoseError("Expected a definite string chunk of the same type!")
-        size = self.read_arg(initial & 31)
-        self.limits.check_string_size(previous + size)
-        return self.read_slice(size)
-
-    def read_item(self, depth: int) -> Any:
-        if depth > self.limits.max_depth:
-            raise CoseError(
-                f"COSE nesting depth limit exceeded (maximum {self.limits.max_depth})!"
-            )
-        self.count_item()
-        initial = self.next_byte()
-        major = initial >> 5
-        ai = initial & 0x1F
-
-        if major == 0:
-            return self.read_arg(ai)
-        if major == 1:
-            return -1 - self.read_arg(ai)
-        if major == 2:
-            if ai == 31:
-                buf = bytearray()
-                while True:
-                    if self.pos >= self.length:
-                        raise CoseError("Unterminated indefinite byte string!")
-                    if self.data[self.pos] == 0xFF:
-                        self.pos += 1
-                        break
-                    buf.extend(self.read_chunk(2, len(buf)))
-                return bytes(buf)
-            size = self.read_arg(ai)
-            self.limits.check_string_size(size)
-            return self.read_slice(size)
-        if major == 3:
-            if ai == 31:
-                parts: list[str] = []
-                total = 0
-                while True:
-                    if self.pos >= self.length:
-                        raise CoseError("Unterminated indefinite text string!")
-                    if self.data[self.pos] == 0xFF:
-                        self.pos += 1
-                        break
-                    chunk = self.read_chunk(3, total)
-                    total += len(chunk)
-                    try:
-                        parts.append(chunk.decode("utf-8"))
-                    except UnicodeDecodeError as exc:
-                        raise CoseError("Invalid UTF-8 in CBOR text chunk!") from exc
-                return "".join(parts)
-            size = self.read_arg(ai)
-            self.limits.check_string_size(size)
-            raw = self.read_slice(size)
-            try:
-                return raw.decode("utf-8")
-            except UnicodeDecodeError as exc:
-                raise CoseError("Invalid UTF-8 in CBOR text string!") from exc
-        if major == 4:
-            items: list[Any] = []
-            if ai == 31:
-                while True:
-                    if self.pos >= self.length:
-                        raise CoseError("Unterminated indefinite array!")
-                    if self.data[self.pos] == 0xFF:
-                        self.pos += 1
-                        break
-                    items.append(self.read_item(depth + 1))
-            else:
-                count = self.read_arg(ai)
-                if count > self.limits.max_items:
-                    raise CoseError(
-                        f"COSE item count limit exceeded (maximum {self.limits.max_items})!"
-                    )
-                for _ in range(count):
-                    items.append(self.read_item(depth + 1))
-            return items
-        if major == 5:
-            pairs: list[tuple[Any, Any]] = []
-            if ai == 31:
-                while True:
-                    if self.pos >= self.length:
-                        raise CoseError("Unterminated indefinite map!")
-                    if self.data[self.pos] == 0xFF:
-                        self.pos += 1
-                        break
-                    k = self.read_item(depth + 1)
-                    v = self.read_item(depth + 1)
-                    pairs.append((k, v))
-            else:
-                count = self.read_arg(ai)
-                if count * 2 > self.limits.max_items:
-                    raise CoseError(
-                        f"COSE item count limit exceeded (maximum {self.limits.max_items})!"
-                    )
-                for _ in range(count):
-                    k = self.read_item(depth + 1)
-                    v = self.read_item(depth + 1)
-                    pairs.append((k, v))
-            return CborMap(tuple(pairs))
-        if major == 6:
-            tag = self.read_arg(ai)
-            inner = self.read_item(depth + 1)
-            if tag == 2:
-                if not isinstance(inner, bytes):
-                    raise CoseError("CBOR tag 2 (bignum) must wrap a byte string!")
-                return int.from_bytes(inner, "big")
-            if tag == 3:
-                if not isinstance(inner, bytes):
-                    raise CoseError("CBOR tag 3 (negative bignum) must wrap a byte string!")
-                return -1 - int.from_bytes(inner, "big")
-            return CborTag(tag, inner)
-        # major == 7
+    def simple(self, ai: int, start: int) -> Any:
         if ai < 20:
             return CborSimple(ai)
-        if ai == 20:
-            return False
-        if ai == 21:
-            return True
-        if ai == 22:
-            return None
         if ai == 23:
             return CborUndefined
         if ai == 24:
-            s = self.next_byte()
-            if s < 32:
+            value = self.take(1)[0]
+            if value < 32:
                 raise CoseError("Invalid 2-byte CBOR simple value below 32!")
-            return CborSimple(s)
-        if ai == 25:
-            return struct.unpack(">e", self.read_slice(2))[0]
-        if ai == 26:
-            return struct.unpack(">f", self.read_slice(4))[0]
-        if ai == 27:
-            return struct.unpack(">d", self.read_slice(8))[0]
+            return CborSimple(value)
         if ai == 31:
             raise CoseError("Unexpected CBOR break stop code!")
         raise CoseError(f"Invalid CBOR major 7 AI {ai}!")
+
+    def indefinite(self, major: int, depth: int) -> Any:
+        # Chunks count against the same budget as regular items. Each text
+        # chunk must be valid UTF-8 by itself, even at a code point boundary.
+        buf = bytearray()
+        items: list[Any] = []
+        total = 0
+        while self.pos < len(self.data):
+            if self.data[self.pos] == 0xFF:
+                self.pos += 1
+                if major == 2:
+                    return bytes(buf)
+                if major == 3:
+                    return "".join(items)
+                if major == 4:
+                    return items
+                return CborMap(tuple(items))
+            if major == 4:
+                items.append(self.item(depth + 1))
+            elif major == 5:
+                items.append((self.item(depth + 1), self.item(depth + 1)))
+            else:
+                self.count_item()
+                start = self.pos
+                chunk_type, ai = divmod(self.take(1)[0], 32)
+                if chunk_type != major or ai == 31:
+                    raise CoseError("Expected a definite string chunk of the same type!")
+                size = self.argument(ai, start)
+                chunk = self.string(major, size, start, previous=total)
+                total += size
+                if isinstance(chunk, bytes):
+                    buf.extend(chunk)
+                else:
+                    items.append(chunk)
+        kind = ("byte string", "text string", "array", "map")[major - 2]
+        raise CoseError(f"Unterminated indefinite {kind}!")
 
 
 def decode_lenient(data: bytes | bytearray | memoryview, limits: CoseParseLimits = DEFAULT_PARSE_LIMITS) -> Any:
@@ -514,11 +288,21 @@ def decode_lenient(data: bytes | bytearray | memoryview, limits: CoseParseLimits
         raise CoseError(
             f"COSE message size limit exceeded (maximum {limits.max_message_bytes})!"
         )
-    dec = _LenientDecoder(raw, limits)
-    val = dec.read_item(0)
-    if dec.pos != dec.length:
+    dec = _LenientDecoder(memoryview(raw), limits.max_depth, limits.max_items, limits.max_string_bytes)
+    try:
+        val = dec.item()
+    except core.WireError as exc:
+        messages = {
+            "TRUNCATED": "Unexpected end of CBOR input!",
+            "STRING": f"COSE string size limit exceeded (maximum {limits.max_string_bytes})!",
+            "ITEMS": f"COSE item count limit exceeded (maximum {limits.max_items})!",
+            "DEPTH": f"COSE nesting depth limit exceeded (maximum {limits.max_depth})!",
+            "UTF8": "Invalid UTF-8 in CBOR text string!",
+        }
+        raise CoseError(messages.get(exc.kind, str(exc))) from exc
+    if dec.pos != len(raw):
         raise CoseError(
-            f"Trailing bytes after CBOR data item ({dec.length - dec.pos} byte(s) remaining)!"
+            f"Trailing bytes after CBOR data item ({len(raw) - dec.pos} byte(s) remaining)!"
         )
     return val
 
