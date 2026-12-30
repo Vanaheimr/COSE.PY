@@ -2,8 +2,7 @@
 
 [![CI](https://github.com/Vanaheimr/COSE.PY/actions/workflows/ci.yml/badge.svg)](https://github.com/Vanaheimr/COSE.PY/actions/workflows/ci.yml)
 [![Nightly](https://github.com/Vanaheimr/COSE.PY/actions/workflows/nightly.yml/badge.svg)](https://github.com/Vanaheimr/COSE.PY/actions/workflows/nightly.yml)
-[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Conformance CI](https://github.com/Vanaheimr/MCBORConformanceTests/actions/workflows/ci.yml/badge.svg)](https://github.com/Vanaheimr/MCBORConformanceTests/actions/workflows/ci.yml)
 
 Python implementation of **CBOR Object Signing and Encryption**
 ([RFC 9052](https://www.rfc-editor.org/rfc/rfc9052),
