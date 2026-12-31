@@ -1,7 +1,7 @@
 # CBOR Object Signing and Encryption (COSE) for Python
 
-[![CI](https://github.com/Vanaheimr/COSE.PY/actions/workflows/ci.yml/badge.svg)](https://github.com/Vanaheimr/COSE.PY/actions/workflows/ci.yml)
-[![Nightly](https://github.com/Vanaheimr/COSE.PY/actions/workflows/nightly.yml/badge.svg)](https://github.com/Vanaheimr/COSE.PY/actions/workflows/nightly.yml)
+[![CI](https://github.com/Vanaheimr/COSE.PY/actions/workflows/ci.yml/badge.svg?branch=master&event=push)](https://github.com/Vanaheimr/COSE.PY/actions/workflows/ci.yml)
+[![Nightly](https://github.com/Vanaheimr/COSE.PY/actions/workflows/nightly.yml/badge.svg?branch=master&event=schedule)](https://github.com/Vanaheimr/COSE.PY/actions/workflows/nightly.yml)
 [![Conformance CI](https://github.com/Vanaheimr/MCBORConformanceTests/actions/workflows/ci.yml/badge.svg)](https://github.com/Vanaheimr/MCBORConformanceTests/actions/workflows/ci.yml)
 [![Cross-signing](https://img.shields.io/github/actions/workflow/status/Vanaheimr/MCBORConformanceTests/ci.yml?branch=master&label=cross-signing)](https://github.com/Vanaheimr/MCBORConformanceTests/actions/workflows/ci.yml)
 
